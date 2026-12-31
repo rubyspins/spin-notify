@@ -3,24 +3,29 @@ require_relative "lib/spin_notify/version"
 Gem::Specification.new do |spec|
   spec.name = "spin-notify"
   spec.version = SpinNotify::VERSION
-  spec.authors = ["Library Maintainers"]
-  spec.summary = "Minimal CRuby and Spinel compatible Ruby library (spin-notify)."
-  spec.description = "Dependency-free Ruby library verified on both CRuby and Spinel."
+  spec.authors = ["Ruby Spins Maintainers"]
+  spec.summary = "Render a notification once and send it by email (Resend) or Telegram, directly or through a durable queue."
+  spec.description = "Dependency-free notification rendering, Resend email and Telegram Bot API adapters, " \
+                     "and optional durable delivery with spin-jobs and spin-off, verified on CRuby and Spinel."
+  spec.homepage = "https://github.com/rubyspins/spin-notify"
   spec.license = "MIT"
   spec.required_ruby_version = ">= 3.4"
 
-  # Explicit file list works before the first git commit and ships both require spellings.
   spec.files = [
+    "CHANGELOG.md",
     "LICENSE",
     "README.md",
     "spin.toml",
     "spin-notify.rb",
     "spin_notify.rb",
+    *Dir.glob("spin_notify/*.rb", base: __dir__).sort,
     *Dir.glob("lib/**/*.rb", base: __dir__).sort,
     *Dir.glob("sig/**/*.rbs", base: __dir__).sort
   ].uniq
   spec.require_paths = ["lib"]
-  # rbs -I sig validate checks the signatures in sig/ (bin/verify runs it).
   spec.add_development_dependency "rbs", ">= 3.4", "< 5"
+  spec.metadata["homepage_uri"] = spec.homepage
+  spec.metadata["source_code_uri"] = "https://github.com/rubyspins/spin-notify"
+  spec.metadata["changelog_uri"] = "https://github.com/rubyspins/spin-notify/blob/main/CHANGELOG.md"
   spec.metadata["rubygems_mfa_required"] = "true"
 end
