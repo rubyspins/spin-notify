@@ -228,10 +228,10 @@ def consumer_script(require_spelling, const_name)
     puts "version=\#{#{const_name}::VERSION}"
     resolver = #{const_name}::FixtureResolver.new({"email:u:1" => "ada@example.test", "telegram:u:1" => "42"})
     recorder = #{const_name}::RecordingAdapter.new
-    notifier = #{const_name}::Notifier.new(resolver, {"email" => recorder, "telegram" => recorder}, AppTemplates.new, sender: "App <noreply@example.test>")
+    notifier = #{const_name}::Notifier.new(resolver, {"email" => recorder, "telegram" => recorder}, AppTemplates.new)
     event = #{const_name}::Event.new("evt-1", "email", "u:1", "welcome", "en", {"topic" => "Welcome", "name" => "Ada"})
     puts "outcome=\#{notifier.deliver(event)}"
-    puts "subject=\#{recorder.messages[0].subject}"
+    puts "subject=\#{recorder.notices[0].subject}"
   RUBY
 end
 

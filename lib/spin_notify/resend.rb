@@ -2,7 +2,7 @@
 
 # Transactional email through Resend's HTTPS API: POST https://api.resend.com/emails.
 #
-# Sends the event id as Idempotency-Key (kept by Resend for 24 hours), so retrying an
+# Sends the notice's key as Idempotency-Key (kept by Resend for 24 hours), so retrying an
 # uncertain answer within that window does not send a second email.
 require "json"
 require_relative "../spin_notify"
@@ -11,7 +11,7 @@ require_relative "http"
 module SpinNotify
   class ResendAdapter
     API = "https://api.resend.com"
-    MAX_EVENT_ID_LENGTH = 256
+    TRY_AGAIN = [408, 429].freeze
     # Resend error names that mean "do not retry as is".
     PERMANENT = %w[
       validation_error missing_required_field missing_required_parameter
@@ -21,41 +21,34 @@ module SpinNotify
       not_found method_not_allowed
     ].freeze
 
-    def initialize(api_key, transport, api = API)
-      raise ArgumentError, "Resend API key is empty" if api_key.to_s.empty?
-
-      @api_key = api_key
+    def initialize(api_key, transport, sender:, api: API)
+      @api_key = Validation.secret!("Resend API key", api_key)
       @transport = transport
+      @sender = SpinNotify.sender!(sender)
       @api = api
     end
 
-    def request_for(message)
+    def request_for(notice)
       fields = {
-        "from" => message.from,
-        "to" => [message.to],
-        "subject" => message.subject,
-        "text" => message.text
+        "from" => @sender,
+        "to" => [SpinNotify.address!("to", notice.to)],
+        "subject" => notice.subject,
+        "text" => notice.text,
+        "html" => notice.html
       }
-      fields["html"] = message.html unless message.html.nil? || message.html.empty?
       headers = {
         "Content-Type" => "application/json",
         "Authorization" => "Bearer #{@api_key}",
-        "Idempotency-Key" => message.event_id
+        "Idempotency-Key" => notice.key
       }
       HTTPRequest.new("#{@api}/emails", headers, JSON.generate(fields))
     end
 
-    def deliver(message)
-      return Outcome.new("permanent", "invalid_message") unless valid_message?(message)
-      return Outcome.new("permanent", "bad_event_id") if message.event_id.empty? || message.event_id.length > MAX_EVENT_ID_LENGTH
-
-      begin
-        response = @transport.post(request_for(message))
-      rescue TransportError => e
-        # With the idempotency key a retry within 24 hours is safe either way.
-        return Outcome.new(e.sent ? "uncertain" : "transient", e.sent ? "timeout_after_send" : "not_sent", retry_safe: true)
-      end
-      ResendAdapter.classify(response)
+    def deliver(notice)
+      ResendAdapter.classify(@transport.post(request_for(notice)))
+    rescue TransportError => e
+      # With the idempotency key a retry within 24 hours is safe either way.
+      Outcome.new(e.sent ? "uncertain" : "transient", e.sent ? "timeout_after_send" : "not_sent", retry_safe: true)
     end
 
     def self.classify(response)
@@ -77,7 +70,7 @@ module SpinNotify
       raw_name = Validation.as_string(nil.equal?(data) ? nil : data["name"])
       name = raw_name.nil? ? "http_#{status}" : raw_name
       retry_after = retry_seconds(response)
-      return Outcome.new("transient", name, status:, retry_after:, retry_safe: true) if status == 429
+      return Outcome.new("transient", name, status:, retry_after:, retry_safe: true) if TRY_AGAIN.include?(status)
       return Outcome.new("transient", name, status:, retry_after: 1, retry_safe: true) if name == "concurrent_idempotent_requests"
       return Outcome.new("uncertain", name, status:, retry_after:, retry_safe: true) if status >= 500
       return Outcome.new("permanent", name, status:) if PERMANENT.include?(name) || status < 500
@@ -91,16 +84,5 @@ module SpinNotify
     end
 
     def self.seconds(value) = Validation.parse_uint(value, 0)
-
-    private
-
-    def valid_message?(message)
-      SpinNotify.sender!(message.from)
-      SpinNotify.address!("to", message.to)
-      SpinNotify.header!("subject", message.subject)
-      true
-    rescue Invalid
-      false
-    end
   end
 end

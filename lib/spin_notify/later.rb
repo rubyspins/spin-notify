@@ -2,26 +2,16 @@
 
 # Durable delivery: Outbox#deliver_later writes the notification as a SpinJobs job in
 # the caller's transaction; a worker process delivers it after commit through the same
-# adapters Notifier uses synchronously. One SQLite database, no second queue.
+# adapters Notifier uses at once. The app's own SQLite or PostgreSQL database, no second queue.
 require "json"
 require "spin_jobs"
+require "spinoff"
 require_relative "../spin_notify"
 require_relative "json_util"
 
 module SpinNotify
-  HANDLER = "spin_notify"
-  DELIVERIES_TABLE = "spin_notify_deliveries"
-  MAX_DELIVERY_KEY_LENGTH = 256
+  DELIVERIES_TABLE = :spin_notify_deliveries
   DAY_MS = 86_400_000
-
-  # The job key, stable per event, recipient and channel: enqueueing it again is a no-op,
-  # and it is the provider idempotency key (Resend), so it stays under 256 characters.
-  def self.delivery_key(event)
-    raise Invalid, "event id is empty" if event.id.to_s.strip.empty?
-    raise Invalid, "recipient is empty" if event.recipient.to_s.strip.empty?
-
-    "#{HANDLER}/#{event.id}/#{event.recipient}/#{event.channel}"
-  end
 
   def self.dump_event(event)
     JSON.generate({
@@ -67,12 +57,8 @@ module SpinNotify
     # id, or nil when the same event, recipient and channel is already queued or sent.
     # Never contacts a provider.
     def deliver_later(event, run_at_ms = nil, correlation_id: nil)
-      key = SpinNotify.delivery_key(event)
-      raise Invalid, "delivery key is over #{MAX_DELIVERY_KEY_LENGTH} characters" if key.length > MAX_DELIVERY_KEY_LENGTH
-      raise Invalid, "unknown channel #{event.channel}" unless CHANNELS.include?(event.channel)
-
       @queue.enqueue(
-        key,
+        SpinNotify.delivery_key(event),
         HANDLER,
         SpinNotify.dump_event(event),
         version: event.version,
@@ -86,53 +72,54 @@ module SpinNotify
   # Runs a "spin_notify" job: resolve the recipient now, render with the worker's
   # templates, deliver, and turn the outcome into the job's next state. Writes one row
   # per delivery key to spin_notify_deliveries (outside any claim transaction) so a rerun
-  # after a crash can tell an accepted delivery from a new one.
+  # after a crash can tell an accepted delivery from a new one. The block, if any, gets one
+  # log line per job.
   class DeliveryHandler
-    attr_reader :log
+    def self.install(db)
+      db.create_table?(DELIVERIES_TABLE) do |t|
+        t.string :key, primary_key: true
+        t.string :state, null: false
+        t.string :provider_id, null: false, default: ""
+        t.string :last_outcome, null: false, default: ""
+        t.integer :attempts, null: false, default: 0
+        t.integer :updated_at, null: false
+      end
+      nil
+    end
 
-    def initialize(db, resolver, adapters, templates, clock: SpinJobs::SystemClock.new, sender: nil)
+    def initialize(db, resolver, adapters, templates, clock: SpinJobs::SystemClock.new, &on_log)
       @db = db
       @resolver = resolver
       @adapters = adapters
       @templates = templates
       @clock = clock
-      @sender = sender
-      @log = []
-    end
-
-    def self.install(db)
-      db.run(
-        "CREATE TABLE IF NOT EXISTS #{DELIVERIES_TABLE} (" \
-        "key TEXT PRIMARY KEY, " \
-        "state TEXT NOT NULL, " \
-        "provider_id TEXT NOT NULL DEFAULT '', " \
-        "last_outcome TEXT NOT NULL DEFAULT '', " \
-        "attempts INTEGER NOT NULL DEFAULT 0, " \
-        "updated_at INTEGER NOT NULL)"
-      )
-      nil
+      @on_log = on_log
     end
 
     def perform(job)
       key = job.key
-      return mark_already_accepted(key) if delivered?(key)
+      return log("#{key} already accepted") if delivered?(key)
 
       event = decode_event(job)
-      return suppress(key) unless @resolver.resolve(event.channel, event.recipient)
-
-      message = render_for_delivery(key, event)
       adapter = require_adapter(key, event.channel)
-      outcome = adapter.deliver(message)
-      @log << SpinNotify.log_line(message, outcome)
+      outcome = adapter.deliver(SpinNotify.render(event, @resolver, @templates))
+      log(SpinNotify.log_line(key, outcome))
       apply_outcome(key, outcome)
+    rescue NoDestination
+      record(key, "suppressed", "", "suppressed")
+      log("#{key} suppressed")
+    rescue Invalid => e
+      record(key, "invalid", "", "permanent invalid")
+      log("#{key} permanent invalid (#{e.message})")
+      raise SpinJobs::Permanent, "invalid event"
     end
 
-    def delivered?(key) = 1.eql?(@db.single_value("SELECT 1 FROM #{DELIVERIES_TABLE} WHERE key = ? AND state = 'accepted'", [key]))
+    def delivered?(key) = @db[DELIVERIES_TABLE].where(key:, state: "accepted").any?
 
     private
 
-    def mark_already_accepted(key)
-      @log << "spin_notify #{key} already accepted"
+    def log(line)
+      @on_log&.call(line)
       nil
     end
 
@@ -140,20 +127,6 @@ module SpinNotify
       SpinNotify.load_event(job.payload)
     rescue Invalid
       raise SpinJobs::Permanent, "unreadable payload"
-    end
-
-    def suppress(key)
-      record(key, "suppressed", "", "suppressed")
-      @log << "spin_notify #{key} suppressed"
-      nil
-    end
-
-    def render_for_delivery(key, event)
-      keyed = Event.new(key, event.channel, event.recipient, event.template, event.locale, event.payload, version: event.version)
-      SpinNotify.render(keyed, @resolver, @templates, sender: @sender)
-    rescue Invalid
-      record(key, "invalid", "", "permanent invalid")
-      raise SpinJobs::Permanent, "invalid event"
     end
 
     def require_adapter(key, channel)
@@ -191,13 +164,13 @@ module SpinNotify
     end
 
     def record(key, state, provider_id, last_outcome)
-      @db.write(
-        "INSERT INTO #{DELIVERIES_TABLE} (key, state, provider_id, last_outcome, attempts, updated_at) " \
-        "VALUES (?, ?, ?, ?, 1, ?) " \
-        "ON CONFLICT (key) DO UPDATE SET state = excluded.state, provider_id = excluded.provider_id, " \
-        "last_outcome = excluded.last_outcome, attempts = attempts + 1, updated_at = excluded.updated_at",
-        [key, state, provider_id, last_outcome, @clock.now_ms]
-      )
+      @db[DELIVERIES_TABLE]
+        .insert_conflict(target: [:key], update: {
+          state: Spinoff.excluded(:state), provider_id: Spinoff.excluded(:provider_id),
+          last_outcome: Spinoff.excluded(:last_outcome), updated_at: Spinoff.excluded(:updated_at),
+          attempts: Spinoff[Spinoff.qualify(DELIVERIES_TABLE, :attempts)] + 1
+        })
+        .insert(key:, state:, provider_id:, last_outcome:, attempts: 1, updated_at: @clock.now_ms)
       nil
     end
   end
@@ -225,7 +198,9 @@ module SpinNotify
       case command
       when "retry" then run_retry(queue, arg_id(args))
       when "dismiss" then run_dismiss(queue, arg_id(args), arg_note(args))
-      when "prune" then run_prune(queue, db, arg_days(args))
+      when "prune"
+        days = arg_days(args)
+        days.negative? ? nil : run_prune(queue, db, days)
       end
     end
 
@@ -233,7 +208,8 @@ module SpinNotify
 
     def self.arg_note(args) = Validation.as_string(args.length > 2 ? args[2] : nil) || "dismissed by operator"
 
-    def self.arg_days(args) = Validation.parse_uint(args.length > 1 ? args[1] : nil, 30)
+    # -1 for anything but a number, so that a typo deletes nothing.
+    def self.arg_days(args) = args.length > 1 ? Validation.parse_uint(args[1], -1) : 30
 
     def self.run_counts(queue)
       counts = queue.counts
@@ -249,7 +225,7 @@ module SpinNotify
       info = queue.info(id)
       return ["no job #{id}"] if info.nil?
 
-      state = db.single_value("SELECT state FROM #{DELIVERIES_TABLE} WHERE key = ?", [info.key])
+      state = db[DELIVERIES_TABLE].where(key: info.key).get(:state)
       [line(info, db), "  delivery: #{nil.equal?(state) ? "none" : state}", "  payload: #{info.payload}"]
     end
 
@@ -260,12 +236,12 @@ module SpinNotify
       now_ms = Validation.parse_uint_str(String(queue.clock.now_ms), 0)
       cutoff = now_ms - (days * DAY_MS)
       jobs = queue.prune_done(days * DAY_MS)
-      rows = db.write("DELETE FROM #{DELIVERIES_TABLE} WHERE updated_at < ? AND state <> 'uncertain'", [cutoff])
+      rows = db[DELIVERIES_TABLE].where(updated_at: ...cutoff).exclude(state: "uncertain").delete
       ["pruned #{jobs} done jobs and #{rows} delivery rows older than #{days} days"]
     end
 
     def self.line(info, db)
-      outcome = db.single_value("SELECT last_outcome FROM #{DELIVERIES_TABLE} WHERE key = ?", [info.key]).to_s
+      outcome = db[DELIVERIES_TABLE].where(key: info.key).get(:last_outcome).to_s
       detail = outcome.empty? ? info.last_error.to_s : outcome
       "#{info.id} #{info.key} #{info.state} attempts=#{info.attempts}/#{info.max_attempts} #{detail}"
     end

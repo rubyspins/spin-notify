@@ -1,5 +1,5 @@
 # Notification parity checks: offline rendering with app-supplied templates,
-# RecordingAdapter, Notifier, TelegramAdapter, ResendAdapter, and NetHTTPTransport
+# Notifier, an app's own channel, TelegramAdapter, ResendAdapter, and NetHTTPTransport
 # over loopback. Identical output on CRuby and Spinel (unsigned and --strict-rbs).
 require "socket"
 require "spin_notify"
@@ -44,7 +44,9 @@ RESOLVER = SpinNotify::FixtureResolver.new({
   "email:guest:7" => "ada@example.test",
   "telegram:guest:7" => "4242",
   "telegram:staff" => "-100777",
-  "email:guest:9" => "not an address"
+  "email:guest:9" => "not an address",
+  "email:rf" => "ada@xn--e1afmkfd.xn--p1ai",
+  "chat:ops" => "room-1"
 })
 
 STATE = { failures: 0 }
@@ -56,6 +58,10 @@ def check(label, actual, expected)
   puts "#{ok ? "ok  " : "FAIL"} #{label}: #{actual}#{suffix}"
 end
 
+def resend(transport, api: "https://api.resend.test") = SpinNotify::ResendAdapter.new(API_KEY, transport, sender: SENDER, api:)
+def telegram(transport, api: "https://api.telegram.test") = SpinNotify::TelegramAdapter.new(TOKEN, transport, api:)
+def notice(channel, to, subject, lines) = SpinNotify::Notice.new(key: "k", channel:, to:, subject:, lines:, locale: "en")
+
 def booking(channel, locale = "en", payload = { "guest" => "Ada", "date" => "2026-12-24", "seats" => "2" })
   SpinNotify::Event.new("evt-booking-42-#{channel}", channel, "guest:7", "booking_confirmation", locale, payload)
 end
@@ -65,66 +71,63 @@ def response(status, body, headers = {}) = SpinNotify::HTTPResponse.new(status, 
 def clean?(lines) = lines.none? { |line| SECRETS.any? { |secret| line.include?(secret) } }
 
 def check_rendering
-  clock = SpinNotify::FixtureClock.new("2026-12-12T10:00:00Z")
-  check("fixture clock", clock.iso8601, "2026-12-12T10:00:00Z")
-
   telegram = SpinNotify.render(booking("telegram"), RESOLVER, TEMPLATES)
-  check("telegram text", telegram.text.inspect,
-    "\"<b>Booking confirmed: 2026-12-24</b>\\nHello Ada,\\nyour booking for 2 on 2026-12-24 is confirmed.\"")
-
-  email = SpinNotify.render(booking("email"), RESOLVER, TEMPLATES, sender: SENDER)
-  check("email headers", "#{email.from} | #{email.to} | #{email.subject}",
-    "Workshop <bookings@example.test> | ada@example.test | Booking confirmed: 2026-12-24")
-  check("email text", email.text.inspect,
+  check("a notice", "#{telegram.key} #{telegram.channel} #{telegram.to} #{telegram.locale} #{telegram.subject} #{telegram.lines.length}",
+    "spin_notify/evt-booking-42-telegram/guest:7/telegram telegram 4242 en Booking confirmed: 2026-12-24 2")
+  email = SpinNotify.render(booking("email"), RESOLVER, TEMPLATES)
+  check("text", email.text.inspect,
     "\"Booking confirmed: 2026-12-24\\n\\nHello Ada,\\nyour booking for 2 on 2026-12-24 is confirmed.\\n\"")
-  check("email html", email.html.inspect,
+  check("html", email.html.inspect,
     "\"<p><strong>Booking confirmed: 2026-12-24</strong></p>\\n<p>Hello Ada,</p>\\n<p>your booking for 2 on 2026-12-24 is confirmed.</p>\"")
 
-  ja = SpinNotify.render(booking("email", "ja", { "guest" => "山田", "date" => "12月24日", "seats" => "2" }),
-    RESOLVER, TEMPLATES, sender: SENDER)
+  ja = SpinNotify.render(booking("email", "ja", { "guest" => "山田", "date" => "12月24日", "seats" => "2" }), RESOLVER, TEMPLATES)
   check("unicode subject and text", "#{ja.subject} | #{ja.text.lines[3].strip}",
     "ご予約確認: 12月24日 | 12月24日 に 2 名様のご予約を承りました。")
 
-  sneaky = SpinNotify.render(booking("telegram", "en", { "guest" => "<i>Bob</i> & \"Co\"", "date" => "d", "seats" => "1" }),
-    RESOLVER, TEMPLATES)
-  check("markup in data is escaped", sneaky.text.lines[1].strip, "Hello &lt;i&gt;Bob&lt;/i&gt; &amp; &quot;Co&quot;,")
+  sneaky = SpinNotify.render(booking("email", "en", { "guest" => "<i>Bob</i> & \"Co\"", "date" => "d", "seats" => "1" }), RESOLVER, TEMPLATES)
+  check("markup in data is escaped", sneaky.html.lines[1].strip, "<p>Hello &lt;i&gt;Bob&lt;/i&gt; &amp; &quot;Co&quot;,</p>")
 
-  check_missing_sender
+  check_keys
   check_invalid_events
   check_invalid_senders
 end
 
-def check_missing_sender
-  message = begin
-    SpinNotify.render(booking("email"), RESOLVER, TEMPLATES)
-    "rendered"
-  rescue SpinNotify::Invalid => e
-    e.message
-  end
-  check("email requires explicit sender", message, "from is required")
+def key_of(id, recipient, channel = "email") = SpinNotify.delivery_key(SpinNotify::Event.new(id, channel, recipient, "t", "en", {}))
+
+def key_error(id, recipient)
+  key_of(id, recipient)
+rescue SpinNotify::Invalid => e
+  e.message
+end
+
+def check_keys
+  check("keys tell every event, recipient and channel apart",
+    [key_of("a/b", "c"), key_of("a", "b/c"), key_of("a%2Fb", "c"), key_of("予約\n1", "c"), key_of("a", "c", "chat")].join(" "),
+    "spin_notify/a%2Fb/c/email spin_notify/a/b%2Fc/email spin_notify/a%252Fb/c/email " \
+    "spin_notify/%E4%BA%88%E7%B4%84%0A1/c/email spin_notify/a/c/chat")
+  check("keys that can't be", [key_error("", "c"), key_error("a", " "), key_error("a" * 250, "c")].join(" | "),
+    "event id is empty | recipient is empty | delivery key is over 256 characters")
 end
 
 def check_invalid_events
   events = [
     booking("email", "en", { "guest" => "Ada", "seats" => "2" }),
     booking("email", "en", { "guest" => "Ada", "date" => "2026\r\nBcc: all@example.test", "seats" => "2" }),
-    SpinNotify::Event.new("e", "sms", "guest:7", "booking_confirmation", "en", {}),
     SpinNotify::Event.new("e", "email", "guest:8", "booking_confirmation", "en", { "guest" => "A", "date" => "d", "seats" => "1" }),
     SpinNotify::Event.new("e", "email", "guest:9", "booking_confirmation", "en", { "guest" => "A", "date" => "d", "seats" => "1" }),
     SpinNotify::Event.new("e", "email", "guest:7", "booking_confirmation", "en", {}, version: 2),
     SpinNotify::Event.new("e", "email", "guest:7", "nothing", "en", {})
   ]
+  adapter = resend(SpinNotify::FakeTransport.new([]))
   failures = events.map do |event|
-    SpinNotify.render(event, RESOLVER, TEMPLATES, sender: SENDER)
-    "rendered"
+    adapter.deliver(SpinNotify.render(event, RESOLVER, TEMPLATES)).to_s
   rescue SpinNotify::Invalid => e
     e.message
   end
   expected = [
     "booking_confirmation needs date",
     "subject contains a line break",
-    "unknown channel sms",
-    "no email destination for guest:8",
+    "no email destination",
     "to is not an email address",
     "event version 2 is not 1",
     "unknown template nothing"
@@ -145,58 +148,78 @@ def check_invalid_senders
   check("invalid senders", results.join(" | "), expected)
 end
 
-def check_recording_and_preview
-  recorder = SpinNotify::RecordingAdapter.new
-  notifier = SpinNotify::Notifier.new(RESOLVER, { "telegram" => recorder, "email" => recorder }, TEMPLATES, sender: SENDER)
-  alert = SpinNotify::Event.new("evt-alert-1", "telegram", "staff", "ops_alert", "en",
-    { "severity" => "warn", "title" => "disk 91% full", "host" => "db1", "detail" => "/var at 91%" })
-  outcomes = [booking("email"), booking("telegram"), alert, booking("email", "en", { "guest" => "Ada" })].map do |event|
-    notifier.deliver(event).to_s
-  end
-  check("recording outcomes", outcomes.join(" | "),
-    "accepted recorded id=rec-1 | accepted recorded id=rec-2 | accepted recorded id=rec-3 | permanent invalid")
-  check("deliveries kept apart", recorder.messages.map { |m| "#{m.event_id}:#{m.channel}" }.join(" "),
-    "evt-booking-42-email:email evt-booking-42-telegram:telegram evt-alert-1:telegram")
-  check("second consumer (CLI alert)", recorder.messages[2].text.inspect,
-    "\"<b>[warn] disk 91% full</b>\\ndb1: disk 91% full\\n/var at 91%\"")
-  expected_log = [
-    "spin_notify evt-booking-42-email email accepted recorded id=rec-1",
-    "spin_notify evt-booking-42-telegram telegram accepted recorded id=rec-2",
-    "spin_notify evt-alert-1 telegram accepted recorded id=rec-3",
-    "spin_notify evt-booking-42-email email permanent invalid (booking_confirmation needs date)"
-  ].join(" | ")
-  check("notifier log", notifier.log.join(" | "), expected_log)
-  check("log holds no recipient or text", clean?(notifier.log), true)
+def deliver_all(adapters, events)
+  log = []
+  notifier = SpinNotify::Notifier.new(RESOLVER, adapters, TEMPLATES) { |line| log << line }
+  outcomes = events.map { |event| notifier.deliver(event).to_s }
+  [outcomes, log]
+end
 
-  transport = SpinNotify::FakeTransport.new([])
-  adapters = {
-    "telegram" => SpinNotify::TelegramAdapter.new(TOKEN, transport),
-    "email" => SpinNotify::ResendAdapter.new(API_KEY, transport)
-  }
-  preview = [booking("telegram"), booking("email")].map { |e| SpinNotify.render(e, RESOLVER, TEMPLATES, sender: SENDER).channel }
-  check("preview renders without the transport", "#{preview.join(",")} calls=#{transport.requests.length} adapters=#{adapters.size}",
-    "telegram,email calls=0 adapters=2")
+# An adapter of the app's own, for a channel the gem has never heard of.
+class ChatAdapter
+  attr_reader :sent
+
+  def initialize = @sent = []
+
+  def deliver(notice)
+    @sent << "#{notice.to}: #{notice.text.lines[0].strip}"
+    SpinNotify::Outcome.new("accepted", "sent")
+  end
+end
+
+def check_notifier
+  recorder = SpinNotify::RecordingAdapter.new
+  chat = ChatAdapter.new
+  alert = SpinNotify::Event.new("evt-alert-1", "chat", "ops", "ops_alert", "en",
+    { "severity" => "warn", "title" => "disk 91% full", "host" => "db1", "detail" => "/var at 91%" })
+  unknown = SpinNotify::Event.new("evt-2", "email", "guest:8", "ops_alert", "en", {})
+  events = [booking("email"), alert, booking("telegram"), unknown, booking("email", "en", { "guest" => "Ada" })]
+  outcomes, log = deliver_all({ "email" => recorder, "chat" => chat }, events)
+  check("outcomes", outcomes.join(" | "),
+    "accepted recorded id=rec-1 | accepted sent | permanent no_adapter | permanent no_destination | permanent invalid")
+  check("any channel with an adapter", chat.sent.join, "room-1: [warn] disk 91% full")
+  check("recorded", recorder.notices.map(&:key).join(" "), "spin_notify/evt-booking-42-email/guest:7/email")
+  expected_log = [
+    "evt-booking-42-email email accepted recorded id=rec-1",
+    "evt-alert-1 chat accepted sent",
+    "evt-booking-42-telegram telegram permanent no_adapter",
+    "evt-2 email permanent no_destination",
+    "evt-booking-42-email email permanent invalid (booking_confirmation needs date)"
+  ].join(" | ")
+  check("log", log.join(" | "), expected_log)
+  check("log holds no address or text", clean?(log), true)
+  check_one_event_two_people
+end
+
+def check_one_event_two_people
+  transport = SpinNotify::FakeTransport.new([response(200, "{\"id\":\"1\"}"), response(200, "{\"id\":\"2\"}")])
+  events = ["guest:7", "rf"].map do |to|
+    SpinNotify::Event.new("order-1", "email", to, "booking_confirmation", "en", { "guest" => "A", "date" => "d", "seats" => "1" })
+  end
+  outcomes, = deliver_all({ "email" => resend(transport) }, events)
+  check("one event to two people: two keys", "#{outcomes.length} #{transport.requests.map { |r| r.headers["Idempotency-Key"] }.join(" ")}",
+    "2 spin_notify/order-1/guest:7/email spin_notify/order-1/rf/email")
 end
 
 def check_telegram_adapter
   message = SpinNotify.render(booking("telegram"), RESOLVER, TEMPLATES)
   transport = SpinNotify::FakeTransport.new([response(200, "{\"ok\":true,\"result\":{\"message_id\":555,\"chat\":{\"id\":4242}}}")])
-  adapter = SpinNotify::TelegramAdapter.new(TOKEN, transport, "https://api.telegram.test")
-  outcome = adapter.deliver(message)
+  outcome = telegram(transport).deliver(message)
   sent = transport.requests[0]
   check("telegram url", sent.url.sub(TOKEN, "TOKEN"), "https://api.telegram.test/botTOKEN/sendMessage")
   check("telegram body", sent.body,
     "{\"chat_id\":\"4242\",\"text\":\"<b>Booking confirmed: 2026-12-24</b>\\nHello Ada,\\nyour booking for 2 on 2026-12-24 is confirmed.\"," \
     "\"parse_mode\":\"HTML\",\"link_preview_options\":{\"is_disabled\":true}}")
   check("telegram accepted", outcome.to_s, "accepted sent status=200 id=555")
+  markup = SpinNotify::FakeTransport.new([])
+  check("telegram escapes data", telegram(markup).request_for(notice("telegram", "1", "a<b", ["c & \"d\""])).body.include?("<b>a&lt;b</b>\\nc &amp; &quot;d&quot;"), true)
 
-  results = telegram_cases.map do |label, answer|
-    "#{label} => #{SpinNotify::TelegramAdapter.new(TOKEN, SpinNotify::FakeTransport.new([answer])).deliver(message)}"
-  end
+  results = telegram_cases.map { |label, answer| "#{label} => #{telegram(SpinNotify::FakeTransport.new([answer])).deliver(message)}" }
   expected_cases = [
     "ok:false in a 200 => permanent rejected_400 status=200",
     "blocked by the user => permanent rejected_403 status=403",
     "throttled => transient too_many_requests status=429 retry_after=7",
+    "throttled by a proxy => transient too_many_requests status=429 retry_after=9",
     "server error => uncertain unreadable_answer status=502",
     "malformed 200 => uncertain unreadable_answer status=200",
     "ok without a message id => uncertain no_message_id status=200",
@@ -204,13 +227,16 @@ def check_telegram_adapter
     "connection refused => transient not_sent"
   ].join("\n     ")
   check("telegram outcomes", results.join("\n     "), expected_cases)
-
-  long = SpinNotify::TelegramMessage.new("e", "1", "x" * 4097)
-  idle = SpinNotify::FakeTransport.new([])
-  check("text over 4096 characters is refused locally",
-    "#{SpinNotify::TelegramAdapter.new(TOKEN, idle).deliver(long)} calls=#{idle.requests.length}",
-    "permanent text_too_long calls=0")
   check("outcomes hold no token or text", clean?(results), true)
+  check_telegram_length
+end
+
+# "s\n" and the line: 4096 as Telegram counts them, then one more.
+def check_telegram_length
+  sent = SpinNotify::FakeTransport.new(Array.new(3) { response(200, "{\"ok\":true,\"result\":{\"message_id\":1}}") })
+  adapter = telegram(sent)
+  results = ["x" * 4094, "x" * 4095, "&" * 4094, "\u{1F600}" * 2047, "\u{1F600}" * 2048].map { |line| adapter.deliver(notice("telegram", "1", "s", [line])).code }
+  check("length without markup, in UTF-16 units", results.join(" "), "sent text_too_long sent sent text_too_long")
 end
 
 def telegram_cases
@@ -218,6 +244,7 @@ def telegram_cases
     ["ok:false in a 200", response(200, "{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: chat not found\"}")],
     ["blocked by the user", response(403, "{\"ok\":false,\"error_code\":403,\"description\":\"Forbidden: bot was blocked by the user\"}")],
     ["throttled", response(429, "{\"ok\":false,\"error_code\":429,\"description\":\"Too Many Requests\",\"parameters\":{\"retry_after\":7}}")],
+    ["throttled by a proxy", response(429, "<html>Too Many Requests</html>", { "retry-after" => "9" })],
     ["server error", response(502, "<html>Bad Gateway</html>")],
     ["malformed 200", response(200, "{\"ok\":tru")],
     ["ok without a message id", response(200, "{\"ok\":true,\"result\":true}")],
@@ -227,35 +254,24 @@ def telegram_cases
 end
 
 def check_resend_adapter
-  message = SpinNotify.render(booking("email"), RESOLVER, TEMPLATES, sender: SENDER)
+  message = SpinNotify.render(booking("email"), RESOLVER, TEMPLATES)
   transport = SpinNotify::FakeTransport.new([response(200, "{\"id\":\"49a3999c-0ce1-4ea6-ab68-afcd6dc2e794\"}")])
-  outcome = SpinNotify::ResendAdapter.new(API_KEY, transport, "https://api.resend.test").deliver(message)
+  outcome = resend(transport).deliver(message)
   sent = transport.requests[0]
   check("resend url", sent.url, "https://api.resend.test/emails")
   headers_s = sent.headers.map { |k, v| "#{k}: #{k == "Authorization" ? v.sub(API_KEY, "KEY") : v}" }.join(" | ")
   check("resend headers", headers_s,
-    "Content-Type: application/json | Authorization: Bearer KEY | Idempotency-Key: evt-booking-42-email")
+    "Content-Type: application/json | Authorization: Bearer KEY | Idempotency-Key: spin_notify/evt-booking-42-email/guest:7/email")
   check("resend body", sent.body,
     "{\"from\":\"Workshop <bookings@example.test>\",\"to\":[\"ada@example.test\"],\"subject\":\"Booking confirmed: 2026-12-24\"," \
     "\"text\":\"Booking confirmed: 2026-12-24\\n\\nHello Ada,\\nyour booking for 2 on 2026-12-24 is confirmed.\\n\"," \
     "\"html\":\"<p><strong>Booking confirmed: 2026-12-24</strong></p>\\n<p>Hello Ada,</p>\\n<p>your booking for 2 on 2026-12-24 is confirmed.</p>\"}")
   check("resend accepted", outcome.to_s, "accepted sent status=200 id=49a3999c-0ce1-4ea6-ab68-afcd6dc2e794")
-
-  ja = SpinNotify.render(booking("email", "ja", { "guest" => "山田", "date" => "12月24日", "seats" => "2" }),
-    RESOLVER, TEMPLATES, sender: SENDER)
-  ja_transport = SpinNotify::FakeTransport.new([response(200, "{\"id\":\"x\"}")])
-  SpinNotify::ResendAdapter.new(API_KEY, ja_transport).deliver(ja)
-  check("unicode survives serialization", JSON.parse(ja_transport.requests[0].body)["subject"], "ご予約確認: 12月24日")
-
-  bad = SpinNotify::EmailMessage.new("evt-1", SENDER, "ada@@example.test", "Hi", "t", "")
-  injected = SpinNotify::EmailMessage.new("evt-2", SENDER, "ada@example.test", "Hi\nBcc: x@example.test", "t", "")
-  idle = SpinNotify::FakeTransport.new([])
-  local = [bad, injected].map { |m| SpinNotify::ResendAdapter.new(API_KEY, idle).deliver(m).to_s }
-  check("invalid address and header are refused locally", "#{local.join(" | ")} calls=#{idle.requests.length}",
-    "permanent invalid_message | permanent invalid_message calls=0")
+  ja = resend(transport).request_for(notice("email", "a@example.test", "ご予約確認", ["山田 様"]))
+  check("unicode survives serialization", JSON.parse(ja.body)["subject"], "ご予約確認")
 
   results = resend_cases.map do |label, answer|
-    "#{label} => #{SpinNotify::ResendAdapter.new(API_KEY, SpinNotify::FakeTransport.new([answer])).deliver(message)}"
+    "#{label} => #{resend(SpinNotify::FakeTransport.new([answer])).deliver(message)}"
   end
   expected_cases = [
     "invalid address at the provider => permanent validation_error status=422",
@@ -269,6 +285,7 @@ def check_resend_adapter
     "unavailable, not json => uncertain http_503 status=503 retry_safe",
     "200 without an id => uncertain no_message_id status=200 retry_safe",
     "malformed 200 => uncertain no_message_id status=200 retry_safe",
+    "gave up waiting => transient http_408 status=408 retry_safe",
     "timeout after sending => uncertain timeout_after_send retry_safe",
     "connect timeout => transient not_sent retry_safe"
   ].join("\n     ")
@@ -289,9 +306,22 @@ def resend_cases
     ["unavailable, not json", response(503, "Service Unavailable")],
     ["200 without an id", response(200, "{\"object\":\"email\"}")],
     ["malformed 200", response(200, "<html>")],
+    ["gave up waiting", response(408, "timeout")],
     ["timeout after sending", SpinNotify::TransportError.new("no answer after sending: Net::ReadTimeout", true)],
     ["connect timeout", SpinNotify::TransportError.new("connect failed: Net::OpenTimeout", false)]
   ]
+end
+
+def secret_error(name, value)
+  SpinNotify::Validation.secret!(name, value)
+rescue ArgumentError => e
+  e.message
+end
+
+def check_secrets
+  check("a token with a stray line break is refused, not shown",
+    [secret_error("token", "123:SECRET\n"), secret_error("token", ""), secret_error("token", "tökén")].join(" | "),
+    "token has a space, line break or non-ASCII character | token is empty | token has a space, line break or non-ASCII character")
 end
 
 def check_real_transport
@@ -308,7 +338,7 @@ def check_real_transport
   transport = SpinNotify::NetHTTPTransport.new(1, 1, 1)
   message = SpinNotify.render(booking("telegram"), RESOLVER, TEMPLATES)
   results = [answering_port, silent_port, closed_port].map do |port|
-    SpinNotify::TelegramAdapter.new(TOKEN, transport, "http://127.0.0.1:#{port}").deliver(message).to_s
+    telegram(transport, api: "http://127.0.0.1:#{port}").deliver(message).to_s
   end
   Process.kill("KILL", pid)
   Process.wait(pid)
@@ -334,7 +364,8 @@ def serve_loopback(answering, silent)
 end
 
 check_rendering
-check_recording_and_preview
+check_notifier
+check_secrets
 check_telegram_adapter
 check_resend_adapter
 check_real_transport

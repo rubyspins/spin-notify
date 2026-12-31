@@ -1,50 +1,48 @@
 # strict: true
 
-# SpinNotify: render one event for Telegram or email and deliver it synchronously
-# through an adapter. No network, no credentials, no queue in this file; provider
-# adapters live in spin_notify/telegram.rb and spin_notify/resend.rb, and durable
-# queued delivery lives in spin_notify/later.rb.
+# SpinNotify: render one event once and deliver it through the adapter of its channel.
+# This file knows no channel, network, credentials or queue. The adapters that come with
+# the gem are in spin_notify/mail.rb, resend.rb and telegram.rb; queued delivery is in
+# spin_notify/later.rb.
 require_relative "spin_notify/version"
-require_relative "spin_notify/messages"
 require_relative "spin_notify/validation"
+require_relative "spin_notify/messages"
 require_relative "spin_notify/notifier"
 
 module SpinNotify
   EVENT_VERSION = 1
-  CHANNELS = %w[telegram email].freeze
+  HANDLER = "spin_notify"
+  MAX_KEY_LENGTH = 256
 
-  # The one log line a delivery may write: event, channel and outcome. No recipient,
-  # no text, no token.
-  def self.log_line(message, outcome) = "spin_notify #{message.event_id} #{message.channel} #{outcome}"
+  # Names one delivery: this event, to this recipient, on this channel. A queue keeps one job
+  # per key and a provider that refuses duplicates gets it too. Printable ASCII, for a header;
+  # the escapes keep "a/b" to "c" apart from "a" to "b/c".
+  def self.delivery_key(event)
+    raise Invalid, "event id is empty" if event.id.strip.empty?
+    raise Invalid, "recipient is empty" if event.recipient.strip.empty?
+    raise Invalid, "channel is empty" if event.channel.strip.empty?
 
-  # Renders event for its channel using app-supplied templates (an object with
-  # #subject(event) -> String and #lines(event) -> Array[String]).
-  # Raises Invalid for a missing field, an unknown template or channel, an unresolvable
-  # recipient, a missing email sender, or an unsafe header.
-  def self.render(event, resolver, templates, sender: nil)
+    parts = [event.id, event.recipient, event.channel].map { |part| Validation.escape_key(part) }
+    key = "#{HANDLER}/#{parts.join("/")}"
+    raise Invalid, "delivery key is over #{MAX_KEY_LENGTH} characters" if key.length > MAX_KEY_LENGTH
+
+    key
+  end
+
+  # The one log line a delivery may write. No address, no text, no token.
+  def self.log_line(key, outcome) = "#{key} #{outcome}"
+
+  # What the event says, ready for any adapter. resolver has #resolve(channel, recipient);
+  # templates has #subject(event) and #lines(event). Raises NoDestination when the resolver
+  # knows no address, and Invalid for anything else that can't be sent.
+  def self.render(event, resolver, templates)
     raise Invalid, "event version #{event.version} is not #{EVENT_VERSION}" if event.version != EVENT_VERSION
-    raise Invalid, "unknown channel #{event.channel}" unless CHANNELS.include?(event.channel)
 
-    target = resolver.resolve(event.channel, event.recipient)
-    raise Invalid, "no #{event.channel} destination for #{event.recipient}" unless target
+    key = delivery_key(event)
+    to = Validation.string_or_empty(resolver.resolve(event.channel, event.recipient))
+    raise NoDestination, "no #{event.channel} destination" if to.strip.empty?
 
-    subject = templates.subject(event)
-    lines = templates.lines(event)
-    return render_telegram(event.id, target, subject, lines) if event.channel == "telegram"
-
-    render_email(event.id, sender, target, subject, lines)
-  end
-
-  def self.render_telegram(event_id, chat_id, subject, lines)
-    escaped_lines = lines.map { |line| escape_html(line) }
-    text = "<b>#{escape_html(subject)}</b>\n#{escaped_lines.join("\n")}"
-    TelegramMessage.new(event_id, chat_id, text)
-  end
-
-  def self.render_email(event_id, sender, target, subject, lines)
-    html_lines = lines.map { |line| "<p>#{escape_html(line)}</p>" }
-    html = "<p><strong>#{escape_html(subject)}</strong></p>\n#{html_lines.join("\n")}"
-    plain = "#{subject}\n\n#{lines.join("\n")}\n"
-    EmailMessage.new(event_id, sender!(sender), address!("to", target), header!("subject", subject), plain, html)
+    subject = header!("subject", templates.subject(event))
+    Notice.new(key:, channel: event.channel, to:, subject:, lines: Validation.strings(templates.lines(event)), locale: event.locale)
   end
 end

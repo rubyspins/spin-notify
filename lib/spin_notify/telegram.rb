@@ -14,47 +14,53 @@ module SpinNotify
     API = "https://api.telegram.org"
     MAX_TEXT_LENGTH = 4096
 
-    def initialize(token, transport, api = API)
-      raise ArgumentError, "Telegram token is empty" if token.to_s.empty?
-
-      @token = token
+    def initialize(token, transport, api: API)
+      @token = Validation.secret!("Telegram token", token)
       @transport = transport
       @api = api
     end
 
-    def request_for(message)
+    def request_for(notice)
+      lines = notice.lines.map { |line| SpinNotify.escape_html(line) }
       body = JSON.generate({
-        "chat_id" => message.chat_id,
-        "text" => message.text,
+        "chat_id" => notice.to,
+        "text" => "<b>#{SpinNotify.escape_html(notice.subject)}</b>\n#{lines.join("\n")}",
         "parse_mode" => "HTML",
         "link_preview_options" => { "is_disabled" => true }
       })
       HTTPRequest.new("#{@api}/bot#{@token}/sendMessage", { "Content-Type" => "application/json" }, body)
     end
 
-    def deliver(message)
-      return Outcome.new("permanent", "empty_text") if message.text.strip.empty?
-      return Outcome.new("permanent", "text_too_long") if message.text.length > MAX_TEXT_LENGTH
+    def deliver(notice)
+      return Outcome.new("permanent", "text_too_long") if TelegramAdapter.length_of(notice) > MAX_TEXT_LENGTH
 
-      begin
-        response = @transport.post(request_for(message))
-      rescue TransportError => e
-        return Outcome.new(e.sent ? "uncertain" : "transient", e.sent ? "timeout_after_send" : "not_sent")
-      end
-      TelegramAdapter.classify(response)
+      TelegramAdapter.classify(@transport.post(request_for(notice)))
+    rescue TransportError => e
+      Outcome.new(e.sent ? "uncertain" : "transient", e.sent ? "timeout_after_send" : "not_sent")
+    end
+
+    # As Telegram counts: without the markup, in UTF-16 units, so most emoji are 2. In UTF-8
+    # those characters start with a byte from 0xF0.
+    def self.length_of(notice)
+      text = "#{notice.subject}\n#{notice.lines.join("\n")}"
+      text.length + Validation.count_bytes(text, 0xF0, 0xF7)
     end
 
     def self.classify(response)
       data = SpinNotify.parse_json_object(response.body)
-      return classify_unreadable(response.status) if nil.equal?(data)
+      return classify_unreadable(response) if nil.equal?(data)
       return classify_ok(data, response.status) if true.equal?(data["ok"])
 
       classify_error(data, response.status)
     end
 
-    def self.classify_unreadable(status)
-      kind = status >= 400 && status < 500 ? "permanent" : "uncertain"
-      Outcome.new(kind, "unreadable_answer", status:)
+    # Not Telegram's JSON, so from a proxy on the way.
+    def self.classify_unreadable(response)
+      status = response.status
+      wait = Validation.parse_uint(response.header("retry-after"), 0)
+      return Outcome.new("transient", "too_many_requests", status:, retry_after: wait) if status == 429
+
+      Outcome.new(status >= 400 && status < 500 ? "permanent" : "uncertain", "unreadable_answer", status:)
     end
 
     def self.classify_ok(data, status)

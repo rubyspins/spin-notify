@@ -1,0 +1,7 @@
+queued: true, again: nil
+spin_notify/booking-1/guest:7/chat transient busy retry_after=5
+retry
+spin_notify/booking-1/guest:7/chat accepted sent id=room-2
+done
+accepted room-2 attempts=2 at=1800000005000
+pruned 1 done jobs and 1 delivery rows older than 30 days

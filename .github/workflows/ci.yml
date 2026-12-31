@@ -64,7 +64,8 @@ jobs:
 
       - name: Check strict mode and durable delivery
         run: |
-          [ "$RUNNER_OS" != Linux ] || { sudo apt-get update && sudo apt-get install -y libsqlite3-dev; }
+          [ "$RUNNER_OS" != Linux ] || { sudo apt-get update && sudo apt-get install -y libsqlite3-dev libpq-dev postgresql; }
+          [ "$RUNNER_OS" = Linux ] || { brew install postgresql@16; PATH=$(brew --prefix postgresql@16)/bin:$PATH; }
           bundle install --quiet
           bin/strict
           bin/check_later

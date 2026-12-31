@@ -3,4 +3,6 @@
 cd "$(dirname "$0")/.." || exit
 jobs_dir=$(bundle show spin-jobs) || exit
 spinoff_dir=$(bundle show spin-off) || exit
-exec bundle exec spin-strict "$@" test/spin_notify_test.rb integration/later.rb -- -I "$jobs_dir/lib" -I "$spinoff_dir/lib"
+mail_dir=$(bundle show spin-mail) || exit
+exec bundle exec spin-strict "$@" test/spin_notify_test.rb integration/later.rb integration/mail.rb -- \
+  -I "$jobs_dir/lib" -I "$spinoff_dir/lib" -I "$mail_dir/lib"

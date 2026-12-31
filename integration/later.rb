@@ -155,7 +155,8 @@ end
 
 def connect(path) = Spinoff.sqlite(path, journal_mode: "wal", synchronous: "normal", busy_timeout: 2000)
 
-STATE = { failures: 0, handlers: [], requests_before: 0 }
+STATE = { failures: 0, requests_before: 0 }
+LOGS = []
 
 def check(label, actual, expected)
   ok = actual == expected
@@ -183,14 +184,13 @@ end
 
 def adapters(transport)
   {
-    "telegram" => SpinNotify::TelegramAdapter.new("123:SECRET", transport, "https://telegram.test"),
-    "email" => SpinNotify::ResendAdapter.new("re_SECRET", transport, "https://resend.test")
+    "telegram" => SpinNotify::TelegramAdapter.new("123:SECRET", transport, api: "https://telegram.test"),
+    "email" => SpinNotify::ResendAdapter.new("re_SECRET", transport, sender: SENDER, api: "https://resend.test")
   }
 end
 
 def make_worker(db, transport = PROVIDER_FAKE)
-  handler = SpinNotify::DeliveryHandler.new(db, ContactsResolver.new(db), adapters(transport), TEMPLATES, clock: CLOCK, sender: SENDER)
-  STATE[:handlers] << handler
+  handler = SpinNotify::DeliveryHandler.new(db, ContactsResolver.new(db), adapters(transport), TEMPLATES, clock: CLOCK) { |line| LOGS << line }
   SpinJobs::Worker.new(
     SpinJobs::Queue.new(db, CLOCK),
     SpinJobs::Registry.new.register(SpinNotify::HANDLER, handler),
@@ -262,6 +262,12 @@ check("delivered after commit", [worker.work_once, worker.work_once, worker.work
 check("states", "#{state(db, b1, "email")} #{state(db, b1, "telegram")}", "done/accepted done/accepted")
 check("provider messages", "email=#{PROVIDER_FAKE.count("messages", "email")} telegram=#{PROVIDER_FAKE.count("messages", "telegram")}",
   "email=1 telegram=1")
+
+similar = [["a/b", "c"], ["a", "b/c"]].map do |id, to|
+  outbox.deliver_later(SpinNotify::Event.new(id, "telegram", to, "booking_confirmation", "en", {}), START + (365 * SpinNotify::DAY_MS))
+end
+check("two events whose names look alike are both queued", similar.none?(&:nil?), true)
+similar.each { |id| db.write("DELETE FROM spin_jobs WHERE id = ?", [id]) }
 
 # 3. Temporary failure recovers after a restart, honoring retry-after.
 STATE[:requests_before] = requests_total
@@ -363,6 +369,7 @@ ops.concat(SpinNotify::Ops.run(queue, db, ["retry", rejected.to_s]))
 ops << "work: #{worker.work_once}"
 ops.concat(SpinNotify::Ops.run(queue, db, ["failed"]))
 CLOCK.advance(31 * SpinNotify::DAY_MS)
+ops.concat(SpinNotify::Ops.run(queue, db, %w[prune soon]))
 ops.concat(SpinNotify::Ops.run(queue, db, %w[prune 30]))
 ops.concat(SpinNotify::Ops.run(queue, db, ["counts"]))
 ops.each { |line| puts "     | #{line}" }
@@ -378,6 +385,7 @@ expected_ops = [
   "job #{rejected} is not failed",
   "work: done",
   "no failed notifications",
+  SpinNotify::Ops::USAGE,
   "pruned 10 done jobs and 9 delivery rows older than 30 days",
   "pending 0 running 0 done 0 failed 0"
 ].join("\n")
@@ -385,8 +393,7 @@ check("operator output", ops.join("\n"), expected_ops)
 
 secrets = ["ada@example.test", "4242", "5151", "SECRET", "Ada", "Hello"]
 check("operator output holds no address, name, token or text", ops.none? { |l| secrets.any? { |s| l.include?(s) } }, true)
-logs = STATE[:handlers].flat_map(&:log)
-check("worker logs hold none either (#{logs.length} lines)", logs.none? { |l| secrets.any? { |s| l.include?(s) } }, true)
+check("worker logs hold none either (#{LOGS.length} lines)", LOGS.none? { |l| secrets.any? { |s| l.include?(s) } }, true)
 check("every provider request ran with no app write transaction open", PROVIDER_FAKE.locks, 0)
 db.close
 puts(STATE[:failures].zero? ? "all checks pass" : "#{STATE[:failures]} checks failed")

@@ -13,5 +13,5 @@ port = ARGV.empty? ? "0" : ARGV[0]
 resolver = SpinNotify::FixtureResolver.new({ "telegram:guest" => "1" })
 event = SpinNotify::Event.new("evt-tls", "telegram", "guest", "ops_alert", "en",
   { "severity" => "info", "title" => "tls", "host" => "localhost", "detail" => "probe" })
-adapter = SpinNotify::TelegramAdapter.new("0:fixture", SpinNotify::NetHTTPTransport.new(2, 2, 2), "https://localhost:#{port}")
+adapter = SpinNotify::TelegramAdapter.new("0:fixture", SpinNotify::NetHTTPTransport.new(2, 2, 2), api: "https://localhost:#{port}")
 puts "https localhost:#{port} => #{adapter.deliver(SpinNotify.render(event, resolver, ProbeTemplates.new))}"

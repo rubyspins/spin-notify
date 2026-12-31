@@ -1,5 +1,3 @@
-# frozen_string_literal: true
-
 # Operator CLI for queued notifications in the app's SQLite database.
 # Prints job ids, delivery keys, states and outcome words; never an address, name,
 # token or message text.

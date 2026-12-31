@@ -36,9 +36,23 @@ module SpinNotify
       value
     end
 
-    def self.strip_recipient(message)
-      idx = message.index(" for ")
-      idx.nil? ? message : message[0...idx]
+    # A key or token usually gets its stray line break from a file. In a URL or header it would
+    # be in the error message, so it is refused here, without showing it.
+    def self.secret!(name, value)
+      raise ArgumentError, "#{name} is empty" if value.to_s.empty?
+      raise ArgumentError, "#{name} has a space, line break or non-ASCII character" unless count_bytes(value, 33, 126) == value.bytesize
+
+      value
+    end
+
+    # Printable ASCII without "/": other bytes, and "%" itself, become %XX.
+    def self.escape_key(text)
+      out = +""
+      text.each_byte do |byte|
+        plain = byte > 32 && byte < 127 && byte != 37 && byte != 47
+        out << (plain ? byte.chr : format("%%%02X", byte))
+      end
+      out
     end
 
     def self.line_break?(value)
@@ -85,13 +99,11 @@ module SpinNotify
       return false if domain.start_with?(".") || domain.end_with?(".") || domain.include?("..")
 
       dot = domain.rindex(".")
-      return false if dot.nil?
-
-      tld = domain[(dot + 1)..]
-      return false if tld.nil? || tld.bytesize < 2
-
-      ascii_letters?(tld)
+      !dot.nil? && valid_tld?(domain[(dot + 1)..].to_s)
     end
+
+    # xn-- starts one in another alphabet, such as .рф.
+    def self.valid_tld?(tld) = tld.bytesize >= 2 && (tld.start_with?("xn--") || ascii_letters?(tld))
 
     def self.ascii_letters?(value)
       i = 0
@@ -104,6 +116,31 @@ module SpinNotify
         i += 1
       end
       true
+    end
+
+    def self.count_bytes(text, first, last)
+      count = 0
+      i = 0
+      while i < text.bytesize
+        byte = text.getbyte(i)
+        count += 1 if byte >= first && byte <= last
+        i += 1
+      end
+      count
+    end
+
+    # An address may be a number, such as a chat id.
+    def self.string_or_empty(value) = nil.equal?(value) ? "" : String(value)
+
+    # What an app's template returned, as an Array of nothing but Strings.
+    def self.strings(list)
+      out = []
+      i = 0
+      while i < list.length
+        out << String(list[i])
+        i += 1
+      end
+      out
     end
 
     def self.parse_uint(value, fallback)

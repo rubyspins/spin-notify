@@ -5,26 +5,26 @@
 module SpinNotify
   VERSION: String
   EVENT_VERSION: Integer
-  CHANNELS: Array[String]
   HANDLER: String
-  DELIVERIES_TABLE: String
-  MAX_DELIVERY_KEY_LENGTH: Integer
+  DELIVERIES_TABLE: Symbol
+  MAX_KEY_LENGTH: Integer
   DAY_MS: Integer
 
   def self.escape_html: (String text) -> String
   def self.header!: (String name, String? value) -> String
   def self.address!: (String name, untyped value) -> String
   def self.sender!: (String? value) -> String
-  def self.log_line: (TelegramMessage | EmailMessage message, Outcome outcome) -> String
-  def self.render: (Event event, untyped resolver, untyped templates, ?sender: String?) -> (TelegramMessage | EmailMessage)
-  def self.render_telegram: (String event_id, String chat_id, String subject, Array[String] lines) -> TelegramMessage
-  def self.render_email: (String event_id, String? sender, String target, String subject, Array[String] lines) -> EmailMessage
+  def self.log_line: (String key, Outcome outcome) -> String
+  def self.render: (Event event, untyped resolver, untyped templates) -> Notice
   def self.parse_json_object: (String body) -> untyped
   def self.delivery_key: (Event event) -> String
   def self.dump_event: (Event event) -> String
   def self.load_event: (String text) -> Event
 
   class Invalid < StandardError
+  end
+
+  class NoDestination < Invalid
   end
 
   module Validation
@@ -34,12 +34,17 @@ module SpinNotify
     def self.header!: (String name, String? value) -> String
     def self.address!: (String name, untyped value) -> String
     def self.sender!: (String? value) -> String
-    def self.strip_recipient: (String message) -> String
+    def self.secret!: (String name, String? value) -> String
+    def self.escape_key: (String text) -> String
     def self.line_break?: (String value) -> bool
     def self.valid_address?: (untyped value) -> bool
     def self.valid_token?: (String part) -> bool
     def self.valid_domain?: (String domain) -> bool
+    def self.valid_tld?: (String tld) -> bool
     def self.ascii_letters?: (String value) -> bool
+    def self.count_bytes: (String text, Integer first, Integer last) -> Integer
+    def self.string_or_empty: (untyped value) -> String
+    def self.strings: (untyped list) -> Array[String]
     def self.parse_uint: (untyped value, Integer fallback) -> Integer
     def self.as_string: (untyped value) -> String?
     def self.as_uint: (untyped value, Integer fallback) -> Integer
@@ -75,32 +80,17 @@ module SpinNotify
     def resolve: (String channel, String recipient) -> String?
   end
 
-  class FixtureClock
-    @iso: String
-
-    def initialize: (String iso) -> void
-    def iso8601: () -> String
-  end
-
-  class TelegramMessage
-    attr_reader event_id: String
-    attr_reader chat_id: String
-    attr_reader text: String
-
-    def initialize: (String event_id, String chat_id, String text) -> void
-    def channel: () -> String
-  end
-
-  class EmailMessage
-    attr_reader event_id: String
-    attr_reader from: String
+  class Notice
+    attr_reader key: String
+    attr_reader channel: String
     attr_reader to: String
     attr_reader subject: String
-    attr_reader text: String
-    attr_reader html: String
+    attr_reader lines: Array[String]
+    attr_reader locale: String
 
-    def initialize: (String event_id, String from, String to, String subject, String text, String html) -> void
-    def channel: () -> String
+    def initialize: (key: String, channel: String, to: String, subject: String, lines: Array[String], locale: String) -> void
+    def text: () -> String
+    def html: () -> String
   end
 
   class Outcome
@@ -124,26 +114,24 @@ module SpinNotify
   end
 
   class RecordingAdapter
-    attr_reader messages: Array[untyped]
+    attr_reader notices: Array[Notice]
 
     def initialize: () -> void
-    def deliver: (TelegramMessage | EmailMessage message) -> Outcome
+    def deliver: (Notice notice) -> Outcome
   end
 
   class Notifier
     @resolver: untyped
     @adapters: untyped
     @templates: untyped
-    @sender: String?
+    @on_log: untyped
 
-    attr_reader log: Array[String]
-
-    def initialize: (untyped resolver, untyped adapters, untyped templates, ?sender: String?) -> void
+    def initialize: (untyped resolver, untyped adapters, untyped templates) ?{ (String) -> untyped } -> void
     def deliver: (Event event) -> Outcome
 
     private
 
-    def render_event: (Event event) -> (TelegramMessage | EmailMessage | nil)
+    def finish: (Event event, Outcome outcome, String reason) -> Outcome
   end
 
   class HTTPRequest
@@ -204,22 +192,24 @@ module SpinNotify
     @api: String
 
     def self.classify: (HTTPResponse response) -> Outcome
-    def self.classify_unreadable: (Integer status) -> Outcome
+    def self.classify_unreadable: (HTTPResponse response) -> Outcome
+    def self.length_of: (Notice notice) -> Integer
     def self.classify_ok: (untyped data, Integer status) -> Outcome
     def self.classify_error: (untyped data, Integer status) -> Outcome
 
-    def initialize: (String token, untyped transport, ?String api) -> void
-    def request_for: (TelegramMessage message) -> HTTPRequest
-    def deliver: (TelegramMessage message) -> Outcome
+    def initialize: (String token, untyped transport, ?api: String) -> void
+    def request_for: (Notice notice) -> HTTPRequest
+    def deliver: (Notice notice) -> Outcome
   end
 
   class ResendAdapter
     API: String
-    MAX_EVENT_ID_LENGTH: Integer
     PERMANENT: Array[String]
+    TRY_AGAIN: Array[Integer]
 
     @api_key: String
     @transport: untyped
+    @sender: String
     @api: String
 
     def self.classify: (HTTPResponse response) -> Outcome
@@ -228,13 +218,19 @@ module SpinNotify
     def self.retry_seconds: (HTTPResponse response) -> Integer
     def self.seconds: (String? value) -> Integer
 
-    def initialize: (String api_key, untyped transport, ?String api) -> void
-    def request_for: (EmailMessage message) -> HTTPRequest
-    def deliver: (EmailMessage message) -> Outcome
+    def initialize: (String api_key, untyped transport, sender: String, ?api: String) -> void
+    def request_for: (Notice notice) -> HTTPRequest
+    def deliver: (Notice notice) -> Outcome
+  end
 
-    private
+  class MailAdapter
+    @mail: untyped
+    @sender: String
+    @domain: String
 
-    def valid_message?: (EmailMessage message) -> bool
+    def initialize: (untyped mail, sender: String) -> void
+    def message_for: (Notice notice) -> untyped
+    def deliver: (Notice notice) -> Outcome
   end
 
   class Outbox
@@ -253,29 +249,18 @@ module SpinNotify
     @adapters: untyped
     @templates: untyped
     @clock: untyped
-    @sender: String?
-
-    attr_reader log: Array[String]
+    @on_log: untyped
 
     def self.install: (untyped db) -> nil
 
-    def initialize: (
-      untyped db,
-      untyped resolver,
-      untyped adapters,
-      untyped templates,
-      ?clock: untyped,
-      ?sender: String?
-    ) -> void
+    def initialize: (untyped db, untyped resolver, untyped adapters, untyped templates, ?clock: untyped) ?{ (String) -> untyped } -> void
     def perform: (untyped job) -> nil
     def delivered?: (String key) -> bool
 
     private
 
-    def mark_already_accepted: (String key) -> nil
+    def log: (String line) -> nil
     def decode_event: (untyped job) -> Event
-    def suppress: (String key) -> nil
-    def render_for_delivery: (String key, Event event) -> (TelegramMessage | EmailMessage)
     def require_adapter: (String key, String channel) -> untyped
     def apply_outcome: (String key, Outcome outcome) -> nil
     def apply_uncertain: (String key, Outcome outcome, String detail) -> nil

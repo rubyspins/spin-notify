@@ -85,14 +85,14 @@ module SpinNotify
 
     def connect!(http)
       http.start
-    rescue Net::OpenTimeout, SystemCallError, SocketError, OpenSSL::SSL::SSLError => e
+    rescue Net::OpenTimeout, SystemCallError, SocketError, IOError, OpenSSL::SSL::SSLError => e
       raise TransportError.new("connect failed: #{e.class.name}", false)
     end
 
     def send_request!(http, req)
       http.request(req)
     rescue Net::ReadTimeout, Net::WriteTimeout, IOError, SystemCallError,
-           OpenSSL::SSL::SSLError, Net::HTTPBadResponse => e
+           OpenSSL::SSL::SSLError, Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError, Net::ProtocolError => e
       raise TransportError.new("no answer after sending: #{e.class.name}", true)
     ensure
       http.finish if http.started?

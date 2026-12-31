@@ -1,7 +1,5 @@
-# frozen_string_literal: true
-
 # Direct notifications without spin-jobs or spin-off: app-supplied templates,
-# explicit sender, and RecordingAdapter preview.
+# and RecordingAdapter as a preview.
 require "spin_notify"
 
 class BookingTemplates
@@ -30,9 +28,8 @@ recorder = SpinNotify::RecordingAdapter.new
 notifier = SpinNotify::Notifier.new(
   resolver,
   { "email" => recorder, "telegram" => recorder },
-  BookingTemplates.new,
-  sender: "Workshop <bookings@example.test>"
-)
+  BookingTemplates.new
+) { |line| puts line }
 
 event = SpinNotify::Event.new(
   "evt-booking-42",
@@ -43,4 +40,4 @@ event = SpinNotify::Event.new(
   { "guest" => "Ada", "date" => "2026-12-24", "seats" => "2" }
 )
 notifier.deliver(event)
-notifier.log.each { |line| puts line }
+puts recorder.notices[0].text

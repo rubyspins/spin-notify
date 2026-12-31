@@ -1,7 +1,8 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+## 0.1.0
 
-## [Unreleased]
-
-- Initial `spin-notify` extraction (`SpinNotify`) with app-supplied templates, explicit required email sender, Resend and Telegram adapters, `NetHTTPTransport` / `FakeTransport`, optional `spin_notify/later` durable queue integration (`spin-jobs` + `spin-off`, handler `spin_notify`, table `spin_notify_deliveries`), RBS signatures, and CRuby + Spinel parity tests.
+- `SpinNotify::Notifier` renders an event with the app's templates and sends it through the adapter of its channel. A channel is any name with an adapter.
+- Adapters for any mail server (`spin_notify/mail`, with `spin-mail`), Resend and Telegram bots.
+- `spin_notify/later` queues notifications in the app's own transaction with `spin-jobs`, on SQLite and PostgreSQL.
+- Outcomes and logs hold no address, token or message text.

@@ -1,7 +1,11 @@
 # strict: true
 
 module SpinNotify
+  # The event can't be sent as it is, and never will be.
   class Invalid < StandardError; end
+
+  # The app has no address for this recipient on this channel, or the person opted out.
+  class NoDestination < Invalid; end
 
   # One notification to send, as plain data. version lets a stored event outlive a
   # change to this shape.
@@ -29,45 +33,33 @@ module SpinNotify
     end
   end
 
-  # Where a recipient reference goes on a channel, or nil when the app will not send
-  # there (no address, opted out). The app implements this; FixtureResolver is a fake.
+  # A rendered event: what an adapter's #deliver gets. to is the address on that channel.
+  # Send key along when the provider refuses duplicates.
+  class Notice
+    attr_reader :key, :channel, :to, :subject, :lines, :locale
+
+    def initialize(key:, channel:, to:, subject:, lines:, locale:)
+      @key = key
+      @channel = channel
+      @to = to
+      @subject = subject
+      @lines = lines
+      @locale = locale
+    end
+
+    def text = "#{@subject}\n\n#{@lines.join("\n")}\n"
+
+    def html
+      paragraphs = @lines.map { |line| "<p>#{SpinNotify.escape_html(line)}</p>" }
+      "<p><strong>#{SpinNotify.escape_html(@subject)}</strong></p>\n#{paragraphs.join("\n")}"
+    end
+  end
+
+  # For tests and previews: addresses from a Hash, under "channel:recipient".
   class FixtureResolver
     def initialize(entries) = @entries = entries
 
     def resolve(channel, recipient) = @entries["#{channel}:#{recipient}"]
-  end
-
-  class FixtureClock
-    def initialize(iso) = @iso = iso
-
-    def iso8601 = @iso
-  end
-
-  class TelegramMessage
-    attr_reader :event_id, :chat_id, :text
-
-    def initialize(event_id, chat_id, text)
-      @event_id = event_id
-      @chat_id = chat_id
-      @text = text
-    end
-
-    def channel = "telegram"
-  end
-
-  class EmailMessage
-    attr_reader :event_id, :from, :to, :subject, :text, :html
-
-    def initialize(event_id, from, to, subject, text, html)
-      @event_id = event_id
-      @from = from
-      @to = to
-      @subject = subject
-      @text = text
-      @html = html
-    end
-
-    def channel = "email"
   end
 
   # What a delivery came to. kind is one of:
@@ -76,8 +68,8 @@ module SpinNotify
   #   transient  not sent; retry, after retry_after seconds when the provider said so
   #   uncertain  it may have been sent (timeout after submission, a 5xx, an unreadable
   #              answer): retrying can send twice unless retry_safe (the provider
-  #              deduplicates on the event id)
-  # Nothing here holds a recipient, a token or message text, so an Outcome can be logged.
+  #              deduplicates on the key)
+  # Nothing here holds an address, a token or message text, so an Outcome can be logged.
   class Outcome
     attr_reader :kind, :code, :status, :provider_id, :retry_after, :retry_safe
 

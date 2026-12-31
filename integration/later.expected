@@ -8,6 +8,7 @@ ok   the job holds the event, not the address or a credential: false,false,true
 ok   delivered after commit: done,done,idle
 ok   states: done/accepted done/accepted
 ok   provider messages: email=1 telegram=1
+ok   two events whose names look alike are both queued: true
 ok   no provider request inside the booking transaction (booking 2): 2
 ok   temporary failures retry: retry,retry
 ok   email waits the provider's 20 s: 20000
@@ -42,6 +43,7 @@ ok   states: done/accepted failed/uncertain
      | job 5 is not failed
      | work: done
      | no failed notifications
+     | usage: counts | failed | show ID | retry ID | dismiss ID [NOTE] | prune [DAYS]
      | pruned 10 done jobs and 9 delivery rows older than 30 days
      | pending 0 running 0 done 0 failed 0
 ok   operator output: pending 0 running 0 done 8 failed 2
@@ -55,6 +57,7 @@ job 5 queued again
 job 5 is not failed
 work: done
 no failed notifications
+usage: counts | failed | show ID | retry ID | dismiss ID [NOTE] | prune [DAYS]
 pruned 10 done jobs and 9 delivery rows older than 30 days
 pending 0 running 0 done 0 failed 0
 ok   operator output holds no address, name, token or text: true

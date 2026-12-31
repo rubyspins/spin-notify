@@ -1,102 +1,97 @@
-# SpinNotify (`spin-notify`)
+# SpinNotify
 
-Render a notification once and send it by email (Resend) or Telegram, directly or through a durable queue, on CRuby and Spinel.
-
-## Installation
-
-Add to your `Gemfile`:
+Write a notification once and send it by email, Telegram or any channel you add, now or from a durable queue.
+For CRuby and native [Spinel](https://github.com/rubyspins/spinel) programs.
 
 ```ruby
-gem "spin-notify"
-```
-
-Direct rendering and delivery need no other Ruby Spins gem. Queued delivery (`require "spin_notify/later"`) uses `spin-jobs` and `spin-off`.
-
-## Usage
-
-Supply a template object (`#subject(event)` and `#lines(event)`), a recipient resolver (`#resolve(channel, recipient)`), and an explicit email `sender:`:
-
-```ruby
+# Gemfile: gem "spin-notify"
 require "spin_notify"
-require "spin_notify/resend"
+require "spin_notify/mail" # needs gem "spin-mail"
 
-class AppTemplates
-  def subject(event)
-    case event.template
-    when "booking_confirmation" then "Booking confirmed: #{event.field("date")}"
-    else raise SpinNotify::Invalid, "unknown template #{event.template}"
-    end
-  end
-
-  def lines(event)
-    case event.template
-    when "booking_confirmation"
-      ["Hello #{event.field("guest")},", "your booking on #{event.field("date")} is confirmed."]
-    else
-      raise SpinNotify::Invalid, "unknown template #{event.template}"
-    end
-  end
+class Templates
+  def subject(event) = "Booking confirmed: #{event.field("date")}"
+  def lines(event) = ["Hello #{event.field("guest")},", "see you on #{event.field("date")}."]
 end
 
-resolver = SpinNotify::FixtureResolver.new({ "email:guest:7" => "ada@example.test" })
-adapter  = SpinNotify::ResendAdapter.new(ENV.fetch("RESEND_API_KEY"), SpinNotify::NetHTTPTransport.new)
-notifier = SpinNotify::Notifier.new(resolver, { "email" => adapter }, AppTemplates.new,
-                                    sender: "Workshop <bookings@example.com>")
+class Contacts # the address for a channel, or nil: none known, or the person opted out
+  def resolve(channel, recipient) = channel == "email" ? "ada@example.com" : nil
+end
 
-event = SpinNotify::Event.new("evt-42", "email", "guest:7", "booking_confirmation", "en",
-                              { "guest" => "Ada", "date" => "2026-12-24" })
-outcome = notifier.deliver(event)
+smtp = SpinMail::SMTP.new(host: "smtp.example.com", user: "app", password: ENV.fetch("SMTP_PASSWORD"))
+adapters = { "email" => SpinNotify::MailAdapter.new(smtp, sender: "Workshop <hello@example.com>") }
+notifier = SpinNotify::Notifier.new(Contacts.new, adapters, Templates.new) { |line| puts line }
+
+event = SpinNotify::Event.new("booking-42", "email", "guest:7", "booking", "en", { "guest" => "Ada", "date" => "24 May" })
+notifier.deliver(event).accepted? # => true
 ```
 
-### Durable queued delivery
+An event names its recipient (`guest:7`) and never holds an address. `event.template`, `event.locale` and `event.channel`
+let templates choose the words. Raise `SpinNotify::Invalid` for an event you can't write.
+
+## Channels
+
+| | | Sent twice? |
+| --- | --- | --- |
+| `spin_notify/mail` | `MailAdapter`: any mail server, with `spin-mail` | Possible when the connection is lost right before the server's answer |
+| `spin_notify/resend` | `ResendAdapter.new(key, SpinNotify::NetHTTPTransport.new, sender:)` | No, for 24 hours |
+| `spin_notify/telegram` | `TelegramAdapter.new(token, SpinNotify::NetHTTPTransport.new)`: a bot, to a chat id | Possible if the worker dies right after sending |
+
+A channel is any name with an adapter, so LINE, Discord, SMS or web push need one method:
 
 ```ruby
-require "spinoff"
-require "spin_jobs"
-require "spin_notify/later"
+class ChatAdapter
+  def deliver(notice) # key, to, subject, lines, locale, text and html
+    chat_client.send_message(notice.to, notice.text)
+    SpinNotify::Outcome.new("accepted", "sent")
+  end
+end
+```
 
+| Outcome | Means | In the queue |
+| --- | --- | --- |
+| `accepted` | The provider took it | Done |
+| `transient` | Not sent | Tried again, after `retry_after:` seconds |
+| `permanent` | It will never be accepted | Fails |
+| `uncertain` | It may have been sent | Tried again with `retry_safe: true`, else fails for a person to check |
+
+Outcomes and log lines hold no address, token or text.
+
+## Queue
+
+`require "spin_notify/later"` needs `spin-jobs` and `spin-off`. The notification is saved in the same transaction as your
+data, and a worker sends it after the commit.
+
+```ruby
 SpinJobs.install(db)
 SpinNotify::DeliveryHandler.install(db)
 
 outbox = SpinNotify::Outbox.new(SpinJobs::Queue.new(db))
 db.transaction do
-  db.write("INSERT INTO bookings (guest) VALUES (?)", ["Ada"])
-  outbox.deliver_later(event)
+  db[:bookings].insert(guest: "Ada")
+  outbox.deliver_later(event) # nil when this event is already queued for this recipient and channel
 end
 
 # In the worker process:
-handler = SpinNotify::DeliveryHandler.new(worker_db, resolver, adapters, AppTemplates.new,
-                                          clock: SpinJobs::SystemClock.new, sender: "Workshop <bookings@example.com>")
+handler = SpinNotify::DeliveryHandler.new(db, Contacts.new, adapters, Templates.new) { |line| puts line }
 registry = SpinJobs::Registry.new.register(SpinNotify::HANDLER, handler)
-SpinJobs::Worker.new(SpinJobs::Queue.new(worker_db), registry).run
+SpinJobs::Worker.new(SpinJobs::Queue.new(db), registry).run
 ```
 
-## Outcomes & Guarantees
+The address is looked up when the job runs, so opting out also stops what is already queued.
+`SpinNotify::Ops` lists, retries, dismisses and prunes: see [examples/outbox_cli.rb](examples/outbox_cli.rb).
 
-Every adapter returns a `SpinNotify::Outcome` (`accepted`, `permanent`, `transient`, or `uncertain`) with no recipient address, token, or message text:
+## Not included
 
-- **Events carry references, never addresses or credentials.** The resolver maps `(channel, recipient)` at delivery time so opt-outs take effect even for already-queued notifications.
-- **Resend (`Idempotency-Key`):** Sends the event/delivery key as `Idempotency-Key` (kept 24 hours by Resend), so retrying an `uncertain` email is `retry_safe` and will not send twice within that window.
-- **Telegram crash window:** Telegram's Bot API has **no idempotency key**. A crash or lost response after Telegram accepts a message (`uncertain`, `retry_safe == false`) can send twice if retried. `DeliveryHandler` fails uncertain Telegram deliveries immediately for operator reconciliation (`SpinNotify::Ops`).
-- **Delivery semantics:** At least once, never exactly once. `spin_notify_deliveries` records accepted keys so reruns after a crash between recording and `finish` skip resending.
-- **Native TLS builds:** `spin_notify/http.rb` explicitly requires `"openssl"` so Spinel native binaries link TLS.
+Attachments, marketing email and unsubscribe pages.
 
-## Limits & Out of Scope
-
-- Live provider verification against real Resend and Telegram accounts requires credentials and approval before releasing `0.1.0`; CI verifies against fakes and local loopback HTTP/TLS servers only.
-- Out of scope: SMTP (lives in `spin-mail`), push notifications, SMS, attachments, marketing email, and unsubscribe pages.
-
-## Verification
+## Verify
 
 ```sh
-./bin/lint
-./bin/verify --index
-bundle install
-./bin/strict
-./bin/check_later
+bin/lint
+bin/strict
+bin/verify --index
+bin/check_later # TLS, a mail server and the queue
 ```
-
-Tested on CRuby 3.4 / 4.1 and Spinel `2026.12.22.1`.
 
 ## License
 

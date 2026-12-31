@@ -1,50 +1,45 @@
 # strict: true
 
 module SpinNotify
-  # An adapter that delivers nowhere: it keeps each message and accepts it. For
+  # An adapter that delivers nowhere: it keeps each notice and accepts it. For
   # previews in development and for tests.
   class RecordingAdapter
-    attr_reader :messages
+    attr_reader :notices
 
-    def initialize = @messages = []
+    def initialize = @notices = []
 
-    def deliver(message)
-      @messages << message
-      Outcome.new("accepted", "recorded", provider_id: "rec-#{@messages.length}")
+    def deliver(notice)
+      @notices << notice
+      Outcome.new("accepted", "recorded", provider_id: "rec-#{@notices.length}")
     end
   end
 
-  # Renders and delivers one event, synchronously, and logs one line. An event that
-  # cannot be rendered is a permanent outcome and reaches no adapter.
+  # Renders and delivers one event at once. adapters is a Hash from channel to an object with
+  # #deliver(notice) that returns an Outcome. The block, if any, gets one log line per event.
   class Notifier
-    attr_reader :log
-
-    def initialize(resolver, adapters, templates, sender: nil)
+    def initialize(resolver, adapters, templates, &on_log)
       @resolver = resolver
       @adapters = adapters
       @templates = templates
-      @sender = sender
-      @log = []
+      @on_log = on_log
     end
 
     def deliver(event)
-      message = render_event(event)
-      return Outcome.new("permanent", "invalid") if message.nil?
-
       adapter = @adapters[event.channel]
-      outcome = adapter.nil? ? Outcome.new("permanent", "no_adapter") : adapter.deliver(message)
-      @log << SpinNotify.log_line(message, outcome)
-      outcome
+      return finish(event, Outcome.new("permanent", "no_adapter"), "") if adapter.nil?
+
+      finish(event, adapter.deliver(SpinNotify.render(event, @resolver, @templates)), "")
+    rescue NoDestination
+      finish(event, Outcome.new("permanent", "no_destination"), "")
+    rescue Invalid => e
+      finish(event, Outcome.new("permanent", "invalid"), " (#{e.message})")
     end
 
     private
 
-    def render_event(event)
-      SpinNotify.render(event, @resolver, @templates, sender: @sender)
-    rescue Invalid => e
-      reason = Validation.strip_recipient(e.message)
-      @log << "spin_notify #{event.id} #{event.channel} permanent invalid (#{reason})"
-      nil
+    def finish(event, outcome, reason)
+      @on_log&.call("#{SpinNotify.log_line("#{event.id} #{event.channel}", outcome)}#{reason}")
+      outcome
     end
   end
 end
