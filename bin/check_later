@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# bin/check_later: runs local HTTPS TLS and durable queued-delivery checks on CRuby
+# and Spinel (unsigned and --rbs sig --strict-rbs -DSP_RBS_CHECK).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+JOBS_LIB=${JOBS_LIB:-$(bundle show spin-jobs)/lib}
+SPINOFF_LIB=${SPINOFF_LIB:-$(bundle show spin-off)/lib}
+export LANG="${LANG:-en_US.UTF-8}"
+mkdir -p build
+data=$(mktemp -d)
+server_pid=""
+cleanup() {
+  [ -z "$server_pid" ] || { kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; }
+  rm -rf "$data"
+}
+trap cleanup EXIT
+
+libs=(-I lib -I "$JOBS_LIB" -I "$SPINOFF_LIB")
+
+# 1. Local HTTPS TLS handshake & cert verification (CRuby, Spinel unsigned, Spinel signed)
+ruby integration/tls_server.rb "$data/cert.pem" > "$data/tls-port" &
+server_pid=$!
+i=0
+while [ ! -s "$data/tls-port" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+port=$(cat "$data/tls-port")
+
+spinel --strict-require --no-inline-rbs -I lib integration/tls.rb -o build/tls-unsigned > build/tls-unsigned.log 2>&1 ||
+  { cat build/tls-unsigned.log; exit 1; }
+spinel --strict-require --rbs sig --strict-rbs "--cc=${CC:-cc} -DSP_RBS_CHECK" -I lib integration/tls.rb -o build/tls-signed > build/tls-signed.log 2>&1 ||
+  { cat build/tls-signed.log; exit 1; }
+
+run_tls() {
+  local label=$1
+  shift
+  local out="$data/tls-$label.txt"
+  "$@" "$port" > "$out" 2>&1
+  SSL_CERT_FILE="$data/cert.pem" "$@" "$port" >> "$out" 2>&1
+  sed "s/:$port/:PORT/g" "$out" > "$out.n"
+}
+
+run_tls ruby ruby --enable-frozen-string-literal -I lib integration/tls.rb
+run_tls unsigned build/tls-unsigned
+run_tls signed build/tls-signed
+diff -u "$data/tls-ruby.txt.n" "$data/tls-unsigned.txt.n"
+diff -u "$data/tls-ruby.txt.n" "$data/tls-signed.txt.n"
+grep -q "transient not_sent" "$data/tls-signed.txt.n"
+grep -q "accepted sent status=200" "$data/tls-signed.txt.n"
+echo "PASS tls (CRuby + unsigned + signed)"
+
+# 2. Durable delivery with SpinJobs + Spinoff (CRuby, Spinel unsigned, Spinel signed)
+ruby --enable-frozen-string-literal "${libs[@]}" integration/later.rb "$data/later-ruby" > "$data/later-ruby.txt"
+[ "$(tail -1 "$data/later-ruby.txt")" = "all checks pass" ] || { cat "$data/later-ruby.txt"; exit 1; }
+diff -u integration/later.expected "$data/later-ruby.txt"
+echo "PASS later (ruby)"
+
+spinel --strict-require --no-inline-rbs "${libs[@]}" integration/later.rb -o build/later-unsigned > build/later-unsigned.log 2>&1 ||
+  { cat build/later-unsigned.log; exit 1; }
+build/later-unsigned "$data/later-unsigned" > "$data/later-unsigned.txt"
+diff -u integration/later.expected "$data/later-unsigned.txt"
+echo "PASS later (unsigned)"
+
+spinel --strict-require --rbs sig --strict-rbs "--cc=${CC:-cc} -DSP_RBS_CHECK" "${libs[@]}" integration/later.rb -o build/later-signed > build/later-signed.log 2>&1 ||
+  { cat build/later-signed.log; exit 1; }
+build/later-signed "$data/later-signed" > "$data/later-signed.txt"
+diff -u integration/later.expected "$data/later-signed.txt"
+echo "PASS later (signed)"

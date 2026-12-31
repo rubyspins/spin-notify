@@ -1,9 +1,51 @@
-version=0.1.0
-init_count=1
-ascii=RUBY!
-trimmed=SPINEL!
-unicode=ルビー RUBY!
-tags=ruby · ルビー · native
-empty_tags=
-blank_error=name must not be blank
-nil_error=name must be a non-empty String
+ok   fixture clock: 2026-12-12T10:00:00Z
+ok   telegram text: "<b>Booking confirmed: 2026-12-24</b>\nHello Ada,\nyour booking for 2 on 2026-12-24 is confirmed."
+ok   email headers: Workshop <bookings@example.test> | ada@example.test | Booking confirmed: 2026-12-24
+ok   email text: "Booking confirmed: 2026-12-24\n\nHello Ada,\nyour booking for 2 on 2026-12-24 is confirmed.\n"
+ok   email html: "<p><strong>Booking confirmed: 2026-12-24</strong></p>\n<p>Hello Ada,</p>\n<p>your booking for 2 on 2026-12-24 is confirmed.</p>"
+ok   unicode subject and text: ご予約確認: 12月24日 | 12月24日 に 2 名様のご予約を承りました。
+ok   markup in data is escaped: Hello &lt;i&gt;Bob&lt;/i&gt; &amp; &quot;Co&quot;,
+ok   email requires explicit sender: from is required
+ok   invalid events: booking_confirmation needs date | subject contains a line break | unknown channel sms | no email destination for guest:8 | to is not an email address | event version 2 is not 1 | unknown template nothing
+ok   invalid senders: from contains a line break | from name contains a quote | from is not an email address | from is not an email address | from is required
+ok   recording outcomes: accepted recorded id=rec-1 | accepted recorded id=rec-2 | accepted recorded id=rec-3 | permanent invalid
+ok   deliveries kept apart: evt-booking-42-email:email evt-booking-42-telegram:telegram evt-alert-1:telegram
+ok   second consumer (CLI alert): "<b>[warn] disk 91% full</b>\ndb1: disk 91% full\n/var at 91%"
+ok   notifier log: spin_notify evt-booking-42-email email accepted recorded id=rec-1 | spin_notify evt-booking-42-telegram telegram accepted recorded id=rec-2 | spin_notify evt-alert-1 telegram accepted recorded id=rec-3 | spin_notify evt-booking-42-email email permanent invalid (booking_confirmation needs date)
+ok   log holds no recipient or text: true
+ok   preview renders without the transport: telegram,email calls=0 adapters=2
+ok   telegram url: https://api.telegram.test/botTOKEN/sendMessage
+ok   telegram body: {"chat_id":"4242","text":"<b>Booking confirmed: 2026-12-24</b>\nHello Ada,\nyour booking for 2 on 2026-12-24 is confirmed.","parse_mode":"HTML","link_preview_options":{"is_disabled":true}}
+ok   telegram accepted: accepted sent status=200 id=555
+ok   telegram outcomes: ok:false in a 200 => permanent rejected_400 status=200
+     blocked by the user => permanent rejected_403 status=403
+     throttled => transient too_many_requests status=429 retry_after=7
+     server error => uncertain unreadable_answer status=502
+     malformed 200 => uncertain unreadable_answer status=200
+     ok without a message id => uncertain no_message_id status=200
+     timeout after sending => uncertain timeout_after_send
+     connection refused => transient not_sent
+ok   text over 4096 characters is refused locally: permanent text_too_long calls=0
+ok   outcomes hold no token or text: true
+ok   resend url: https://api.resend.test/emails
+ok   resend headers: Content-Type: application/json | Authorization: Bearer KEY | Idempotency-Key: evt-booking-42-email
+ok   resend body: {"from":"Workshop <bookings@example.test>","to":["ada@example.test"],"subject":"Booking confirmed: 2026-12-24","text":"Booking confirmed: 2026-12-24\n\nHello Ada,\nyour booking for 2 on 2026-12-24 is confirmed.\n","html":"<p><strong>Booking confirmed: 2026-12-24</strong></p>\n<p>Hello Ada,</p>\n<p>your booking for 2 on 2026-12-24 is confirmed.</p>"}
+ok   resend accepted: accepted sent status=200 id=49a3999c-0ce1-4ea6-ab68-afcd6dc2e794
+ok   unicode survives serialization: ご予約確認: 12月24日
+ok   invalid address and header are refused locally: permanent invalid_message | permanent invalid_message calls=0
+ok   resend outcomes: invalid address at the provider => permanent validation_error status=422
+     unverified sender domain => permanent validation_error status=403
+     bad api key => permanent missing_api_key status=401
+     throttled => transient rate_limit_exceeded status=429 retry_after=2 retry_safe
+     daily quota => transient daily_quota_exceeded status=429 retry_after=3600 retry_safe
+     same key, other body => permanent invalid_idempotent_request status=409
+     same key, still running => transient concurrent_idempotent_requests status=409 retry_after=1 retry_safe
+     provider error => uncertain application_error status=500 retry_safe
+     unavailable, not json => uncertain http_503 status=503 retry_safe
+     200 without an id => uncertain no_message_id status=200 retry_safe
+     malformed 200 => uncertain no_message_id status=200 retry_safe
+     timeout after sending => uncertain timeout_after_send retry_safe
+     connect timeout => transient not_sent retry_safe
+ok   outcomes hold no key, address or text: true
+ok   net/http transport on loopback: accepted sent status=200 id=77 | uncertain timeout_after_send | transient not_sent
+all checks pass
