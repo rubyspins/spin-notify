@@ -1,0 +1,66 @@
+ok   rollback leaves no booking and no job: 0 0
+ok   and nothing is sent: idle requests=0
+ok   no provider request inside the booking transaction (booking 1): 0
+ok   a duplicate enqueue is a no-op: true
+ok   one job per event, recipient and channel: 2
+ok   correlation_id forwarded: req-booking-1
+ok   the job holds the event, not the address or a credential: false,false,true
+ok   delivered after commit: done,done,idle
+ok   states: done/accepted done/accepted
+ok   provider messages: email=1 telegram=1
+ok   two events whose names look alike are both queued: true
+ok   no provider request inside the booking transaction (booking 2): 2
+ok   temporary failures retry: retry,retry
+ok   email waits the provider's 20 s: 20000
+ok   telegram waits the 1 s backoff: 1000
+ok   after the restart, telegram is due first: done,idle
+ok   then email: done
+ok   recovered: done/accepted done/accepted
+ok   no provider request inside the booking transaction (booking 3): 6
+ok   permanent failure: failed
+ok   and stops: idle new requests=0
+ok   its error kind is redacted safely: SpinJobs::Permanent
+ok   no provider request inside the booking transaction (booking 4): 7
+ok   opted out at delivery: done, not sent: done requests=0 done/suppressed
+ok   no provider request inside the booking transaction (booking 5): 7
+ok   two workers died right after acceptance: 9,9
+ok   their jobs are still running: running/- running/-
+ok   claimed again after the lease: done,done
+ok   email: the idempotency key prevents a second message: new messages=0 requests=6
+ok   telegram: no key, so the message was sent twice (documented): new messages=1
+ok   no provider request inside the booking transaction (booking 6): 11
+ok   uncertain email retries, uncertain telegram fails for reconciliation: retry,failed
+ok   the email retry is accepted without a second message: done new=0
+ok   states: done/accepted failed/uncertain
+     | pending 0 running 0 done 8 failed 2
+     | 5 spin_notify/booking-3/guest:7/email failed attempts=1/6 permanent validation_error status=422
+     | 10 spin_notify/booking-6/guest:7/telegram failed attempts=1/6 uncertain timeout_after_send: reconcile
+     | 10 spin_notify/booking-6/guest:7/telegram failed attempts=1/6 uncertain timeout_after_send: reconcile
+     |   delivery: uncertain
+     |   payload: [redacted 173 bytes]
+     | job 10 dismissed
+     | job 5 queued again
+     | job 5 is not failed
+     | work: done
+     | no failed notifications
+     | usage: counts | failed | show ID | retry ID | dismiss ID [NOTE] | prune [DAYS]
+     | pruned 10 done jobs and 9 delivery rows older than 30 days
+     | pending 0 running 0 done 0 failed 0
+ok   operator output: pending 0 running 0 done 8 failed 2
+5 spin_notify/booking-3/guest:7/email failed attempts=1/6 permanent validation_error status=422
+10 spin_notify/booking-6/guest:7/telegram failed attempts=1/6 uncertain timeout_after_send: reconcile
+10 spin_notify/booking-6/guest:7/telegram failed attempts=1/6 uncertain timeout_after_send: reconcile
+  delivery: uncertain
+  payload: [redacted 173 bytes]
+job 10 dismissed
+job 5 queued again
+job 5 is not failed
+work: done
+no failed notifications
+usage: counts | failed | show ID | retry ID | dismiss ID [NOTE] | prune [DAYS]
+pruned 10 done jobs and 9 delivery rows older than 30 days
+pending 0 running 0 done 0 failed 0
+ok   operator output holds no address, name, token or text: true
+ok   worker logs hold none either (14 lines): true
+ok   every provider request ran with no app write transaction open: 0
+all checks pass

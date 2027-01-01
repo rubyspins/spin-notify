@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# bin/check_later: runs local HTTPS TLS, mail server, LINE, Discord, SQLite and PostgreSQL durable queued-delivery checks on CRuby
+# and Spinel (unsigned and --rbs sig --strict-rbs -DSP_RBS_CHECK).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+JOBS_LIB=${JOBS_LIB:-$(bundle show spin-jobs)/lib}
+SPINOFF_LIB=${SPINOFF_LIB:-$(bundle show spin-off)/lib}
+MAIL_LIB=${MAIL_LIB:-$(bundle show spin-mail)/lib}
+LINE_LIB=${LINE_LIB:-$(bundle show spin-line)/lib}
+CORD_LIB=${CORD_LIB:-$(bundle show spin-cord)/lib}
+export LANG="${LANG:-en_US.UTF-8}"
+mkdir -p build
+data=$(mktemp -d)
+server_pid=""
+pg_bin=$(pg_config --bindir)
+LIBRARY_PATH=$(pg_config --libdir)${LIBRARY_PATH:+:$LIBRARY_PATH}
+export LIBRARY_PATH
+cleanup() {
+  [ ! -f "$data/pg/postmaster.pid" ] || "$pg_bin/pg_ctl" -D "$data/pg" -m immediate -w stop > /dev/null
+  [ -z "$server_pid" ] || { kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; }
+  rm -rf "$data"
+}
+trap cleanup EXIT
+
+libs=(-I lib -I "$JOBS_LIB" -I "$SPINOFF_LIB")
+
+# Started here, not in check_tls, for cleanup to find it.
+ruby integration/tls_server.rb "$data/cert.pem" > "$data/tls-port" &
+server_pid=$!
+i=0
+while [ ! -s "$data/tls-port" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+
+run_tls() {
+  local label=$1
+  shift
+  local out="$data/tls-$label.txt"
+  "$@" "$port" > "$out" 2>&1
+  SSL_CERT_FILE="$data/cert.pem" "$@" "$port" >> "$out" 2>&1
+  sed "s/:$port/:PORT/g" "$out" > "$out.n"
+}
+
+# 1. Local HTTPS TLS handshake & cert verification (CRuby, Spinel unsigned, Spinel signed)
+check_tls() {
+  port=$(cat "$data/tls-port")
+
+  spinel --strict-require --no-inline-rbs -I lib integration/tls.rb -o build/tls-unsigned > build/tls-unsigned.log 2>&1 ||
+    { cat build/tls-unsigned.log; exit 1; }
+  spinel --strict-require --rbs sig --strict-rbs "--cc=${CC:-cc} -DSP_RBS_CHECK" -I lib integration/tls.rb -o build/tls-signed > build/tls-signed.log 2>&1 ||
+    { cat build/tls-signed.log; exit 1; }
+
+  run_tls ruby ruby --enable-frozen-string-literal -I lib integration/tls.rb
+  run_tls unsigned build/tls-unsigned
+  run_tls signed build/tls-signed
+  diff -u "$data/tls-ruby.txt.n" "$data/tls-unsigned.txt.n"
+  diff -u "$data/tls-ruby.txt.n" "$data/tls-signed.txt.n"
+  grep -q "transient not_sent" "$data/tls-signed.txt.n"
+  grep -q "accepted sent status=200" "$data/tls-signed.txt.n"
+  echo "PASS tls (CRuby + unsigned + signed)"
+}
+
+# 2. Durable delivery with SpinJobs + Spinoff (CRuby, Spinel unsigned, Spinel signed)
+check_queue() {
+  ruby --enable-frozen-string-literal "${libs[@]}" integration/later.rb "$data/later-ruby" > "$data/later-ruby.txt"
+  [ "$(tail -1 "$data/later-ruby.txt")" = "all checks pass" ] || { cat "$data/later-ruby.txt"; exit 1; }
+  diff -u integration/later.expected "$data/later-ruby.txt"
+  echo "PASS later (ruby)"
+
+  spinel --strict-require --no-inline-rbs "${libs[@]}" integration/later.rb -o build/later-unsigned > build/later-unsigned.log 2>&1 ||
+    { cat build/later-unsigned.log; exit 1; }
+  build/later-unsigned "$data/later-unsigned" > "$data/later-unsigned.txt"
+  diff -u integration/later.expected "$data/later-unsigned.txt"
+  echo "PASS later (unsigned)"
+}
+
+check_queue_signed() {
+  spinel --strict-require --rbs sig --strict-rbs "--cc=${CC:-cc} -DSP_RBS_CHECK" "${libs[@]}" integration/later.rb -o build/later-signed > build/later-signed.log 2>&1 ||
+    { cat build/later-signed.log; exit 1; }
+  build/later-signed "$data/later-signed" > "$data/later-signed.txt"
+  diff -u integration/later.expected "$data/later-signed.txt"
+  echo "PASS later (signed)"
+}
+
+# 3. Email through spin-mail, whose code has no strict types
+check_mail() {
+  ruby --enable-frozen-string-literal -I lib -I "$MAIL_LIB" integration/mail.rb > "$data/mail-ruby.txt"
+  diff -u integration/mail.expected "$data/mail-ruby.txt"
+  spinel --strict-require -I lib -I "$MAIL_LIB" integration/mail.rb -o build/mail > build/mail.log 2>&1 || { cat build/mail.log; exit 1; }
+  build/mail > "$data/mail-native.txt"
+  diff -u integration/mail.expected "$data/mail-native.txt"
+  echo "PASS mail (CRuby + native)"
+}
+
+# 5. LINE and Discord through spin-line and spin-cord
+check_chat() {
+  local chat_libs=(-I lib -I "$LINE_LIB" -I "$CORD_LIB")
+  ruby --enable-frozen-string-literal "${chat_libs[@]}" integration/chat.rb > "$data/chat-ruby.txt"
+  diff -u integration/chat.expected "$data/chat-ruby.txt"
+  spinel --strict-require "${chat_libs[@]}" integration/chat.rb -o build/chat > build/chat.log 2>&1 || { cat build/chat.log; exit 1; }
+  build/chat > "$data/chat-native.txt"
+  diff -u integration/chat.expected "$data/chat-native.txt"
+  echo "PASS chat (CRuby + native)"
+}
+
+# 4. The queue on a PostgreSQL server of its own
+check_postgres() {
+  local dir=$data/pg pg_port
+  pg_port=$(ruby -rsocket -e 'puts TCPServer.open("127.0.0.1", 0) { |socket| socket.addr[1] }')
+  "$pg_bin/initdb" -D "$dir" --auth=trust --username=notify --no-locale --encoding=UTF8 > "$data/pg.log" 2>&1 || { cat "$data/pg.log"; exit 1; }
+  "$pg_bin/pg_ctl" -D "$dir" -l "$data/pg.log" -w start -o \
+    "-p $pg_port -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c client_min_messages=warning" > /dev/null
+  "$pg_bin/createdb" -h 127.0.0.1 -p "$pg_port" -U notify native
+  local url="postgres://notify@127.0.0.1:$pg_port"
+  ruby --enable-frozen-string-literal "${libs[@]}" integration/postgres.rb "$url/postgres" > "$data/pg-ruby.txt"
+  diff -u integration/postgres.expected "$data/pg-ruby.txt"
+  spinel --strict-require --rbs sig --strict-rbs "--cc=${CC:-cc} -DSP_RBS_CHECK" "${libs[@]}" integration/postgres.rb -o build/postgres > build/postgres.log 2>&1 ||
+    { cat build/postgres.log; exit 1; }
+  build/postgres "$url/native" > "$data/pg-native.txt"
+  diff -u integration/postgres.expected "$data/pg-native.txt"
+  echo "PASS postgres (CRuby + native)"
+}
+
+pids=()
+for check in check_tls check_queue check_queue_signed check_mail check_chat check_postgres; do
+  "$check" > "$data/$check.log" 2>&1 &
+  pids+=($!)
+done
+failed=0
+for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+cat "$data"/check_*.log
+exit "$failed"

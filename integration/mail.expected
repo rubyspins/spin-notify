@@ -1,0 +1,14 @@
+outcome: accepted sent id=<f71f46e10f59a1475095b9fe7fe6ab9c@example.test>
+same message id for the same key: true
+message: Workshop <bookings@example.test> | ada@example.org | Booked
+bad address: to is not an email address
+bad sender: from is not an email address
+SpinMail::PermanentError: permanent refused
+SpinMail::RelayError: transient no_mail_server
+SpinMail::TemporaryError: transient try_later
+smtp: accepted sent id=<f71f46e10f59a1475095b9fe7fe6ab9c@example.test>
+MAIL FROM:<bookings@example.test>
+RCPT TO:<ada@example.org>
+Subject: Booked
+Message-ID: <f71f46e10f59a1475095b9fe7fe6ab9c@example.test>
+no server: transient no_mail_server

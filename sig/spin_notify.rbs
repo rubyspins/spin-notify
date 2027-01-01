@@ -1,23 +1,324 @@
 # Public signatures of SpinNotify, written by hand, and shipped in the gem.
-#
-# They describe what the code does, not what we would like it to do: a Spinel build with
-# `--rbs sig` trusts them and emits native code from them, so a wrong signature here is a
-# wrong program there. Keep them in step with lib/: bin/verify validates them with
-# `rbs -I sig validate` and builds the parity test with them under `--strict-rbs` and
-# `-DSP_RBS_CHECK`.
-#
-# A parameter the code checks itself stays typed for its callers, and the check stays in
-# the code: label still raises ArgumentError for nil, which every signed slot accepts.
+# A Spinel build with `--rbs sig` trusts them, so keep them in step with lib/:
+# bin/verify validates them with `rbs -I sig validate` and builds the parity test
+# with `--strict-rbs` and `-DSP_RBS_CHECK`.
 module SpinNotify
   VERSION: String
+  EVENT_VERSION: Integer
+  HANDLER: String
+  DELIVERIES_TABLE: Symbol
+  MAX_KEY_LENGTH: Integer
+  DAY_MS: Integer
 
-  # How many times the library body has run (1 once loaded, whatever the require order).
-  def self.init_count: () -> Integer
+  def self.escape_html: (String text) -> String
+  def self.header!: (String name, String? value) -> String
+  def self.address!: (String name, untyped value) -> String
+  def self.sender!: (String? value) -> String
+  def self.log_line: (String key, Outcome outcome) -> String
+  def self.render: (Event event, untyped resolver, untyped templates) -> Notice
+  def self.parse_json_object: (String body) -> untyped
+  def self.delivery_key: (Event event) -> String
+  def self.dump_event: (Event event) -> String
+  def self.load_event: (String text) -> Event
 
-  # The name trimmed and upcased, with "!". Raises ArgumentError for nil or a blank name.
-  def self.label: (String name) -> String
+  class Invalid < StandardError
+  end
 
-  # The non-empty tags, trimmed, joined with separator. nil tags are skipped. Raises
-  # ArgumentError unless tags is an Array.
-  def self.join_tags: (Array[untyped] tags, ?String separator) -> String
+  class NoDestination < Invalid
+  end
+
+  module Validation
+    FORBIDDEN_ADDRESS_BYTES: Array[Integer]
+
+    def self.escape_html: (String text) -> String
+    def self.header!: (String name, String? value) -> String
+    def self.address!: (String name, untyped value) -> String
+    def self.sender!: (String? value) -> String
+    def self.secret!: (String name, String? value) -> String
+    def self.escape_key: (String text) -> String
+    def self.line_break?: (String value) -> bool
+    def self.valid_address?: (untyped value) -> bool
+    def self.valid_token?: (String part) -> bool
+    def self.valid_domain?: (String domain) -> bool
+    def self.valid_tld?: (String tld) -> bool
+    def self.ascii_letters?: (String value) -> bool
+    def self.count_bytes: (String text, Integer first, Integer last) -> Integer
+    def self.utf16_length: (String text) -> Integer
+    def self.string_or_empty: (untyped value) -> String
+    def self.strings: (untyped list) -> Array[String]
+    def self.parse_uint: (untyped value, Integer fallback) -> Integer
+    def self.as_string: (untyped value) -> String?
+    def self.as_uint: (untyped value, Integer fallback) -> Integer
+    def self.whole_seconds: (untyped value) -> Integer
+    def self.hash?: (untyped value) -> bool
+    def self.parse_uint_str: (String str, Integer fallback) -> Integer
+  end
+
+  class Event
+    attr_reader version: Integer
+    attr_reader id: String
+    attr_reader channel: String
+    attr_reader recipient: String
+    attr_reader template: String
+    attr_reader locale: String
+    attr_reader payload: untyped
+
+    def initialize: (
+      String id,
+      String channel,
+      String recipient,
+      String template,
+      String locale,
+      untyped payload,
+      ?version: Integer
+    ) -> void
+    def field: (String name) -> String
+  end
+
+  class FixtureResolver
+    @entries: untyped
+
+    def initialize: (untyped entries) -> void
+    def resolve: (String channel, String recipient) -> String?
+  end
+
+  class Notice
+    attr_reader key: String
+    attr_reader channel: String
+    attr_reader to: String
+    attr_reader subject: String
+    attr_reader lines: Array[String]
+    attr_reader locale: String
+
+    def initialize: (key: String, channel: String, to: String, subject: String, lines: Array[String], locale: String) -> void
+    def text: () -> String
+    def html: () -> String
+  end
+
+  class Outcome
+    attr_reader kind: String
+    attr_reader code: String
+    attr_reader status: Integer
+    attr_reader provider_id: String
+    attr_reader retry_after: Integer
+    attr_reader retry_safe: bool
+
+    def initialize: (
+      String kind,
+      String code,
+      ?status: Integer,
+      ?provider_id: String,
+      ?retry_after: Integer,
+      ?retry_safe: bool
+    ) -> void
+    def self.for_status: (Integer status) -> Outcome
+    def accepted?: () -> bool
+    def to_s: () -> String
+  end
+
+  class RecordingAdapter
+    attr_reader notices: Array[Notice]
+
+    def initialize: () -> void
+    def deliver: (Notice notice) -> Outcome
+  end
+
+  class Notifier
+    @resolver: untyped
+    @adapters: untyped
+    @templates: untyped
+    @on_log: untyped
+
+    def initialize: (untyped resolver, untyped adapters, untyped templates) ?{ (String) -> untyped } -> void
+    def deliver: (Event event) -> Outcome
+
+    private
+
+    def finish: (Event event, Outcome outcome, String reason) -> Outcome
+  end
+
+  class HTTPRequest
+    attr_reader url: String
+    attr_reader headers: untyped
+    attr_reader body: String
+
+    def initialize: (String url, untyped headers, String body) -> void
+  end
+
+  class HTTPResponse
+    attr_reader status: Integer
+    attr_reader headers: untyped
+    attr_reader body: String
+
+    def initialize: (untyped status, untyped headers, String body) -> void
+    def header: (String name) -> String?
+  end
+
+  class TransportError < StandardError
+    attr_reader sent: bool
+
+    def initialize: (String message, bool sent) -> void
+  end
+
+  class NetHTTPTransport
+    @open_timeout: Integer | Float
+    @write_timeout: Integer | Float
+    @read_timeout: Integer | Float
+
+    def initialize: (?Integer | Float open_timeout, ?Integer | Float write_timeout, ?Integer | Float read_timeout) -> void
+    def post: (HTTPRequest request) -> HTTPResponse
+
+    private
+
+    def build_client: (untyped uri) -> untyped
+    def build_post: (untyped uri, HTTPRequest request) -> untyped
+    def connect!: (untyped http) -> untyped
+    def send_request!: (untyped http, untyped req) -> untyped
+    def collect_headers: (untyped response) -> untyped
+  end
+
+  class FakeTransport
+    @answers: Array[untyped]
+
+    attr_reader requests: Array[untyped]
+
+    def initialize: (Array[untyped] answers) -> void
+    def post: (HTTPRequest request) -> HTTPResponse
+  end
+
+  class TelegramAdapter
+    API: String
+    MAX_TEXT_LENGTH: Integer
+
+    @token: String
+    @transport: untyped
+    @api: String
+
+    def self.classify: (HTTPResponse response) -> Outcome
+    def self.classify_unreadable: (HTTPResponse response) -> Outcome
+    def self.length_of: (Notice notice) -> Integer
+    def self.classify_ok: (untyped data, Integer status) -> Outcome
+    def self.classify_error: (untyped data, Integer status) -> Outcome
+
+    def initialize: (String token, untyped transport, ?api: String) -> void
+    def request_for: (Notice notice) -> HTTPRequest
+    def deliver: (Notice notice) -> Outcome
+  end
+
+  class ResendAdapter
+    API: String
+    PERMANENT: Array[String]
+    TRY_AGAIN: Array[Integer]
+
+    @api_key: String
+    @transport: untyped
+    @sender: String
+    @api: String
+
+    def self.classify: (HTTPResponse response) -> Outcome
+    def self.classify_success: (untyped data, Integer status) -> Outcome
+    def self.classify_failure: (untyped data, HTTPResponse response, Integer status) -> Outcome
+    def self.retry_seconds: (HTTPResponse response) -> Integer
+    def self.seconds: (String? value) -> Integer
+
+    def initialize: (String api_key, untyped transport, sender: String, ?api: String) -> void
+    def request_for: (Notice notice) -> HTTPRequest
+    def deliver: (Notice notice) -> Outcome
+  end
+
+  class MailAdapter
+    @mail: untyped
+    @sender: String
+    @domain: String
+
+    def initialize: (untyped mail, sender: String) -> void
+    def message_for: (Notice notice) -> untyped
+    def deliver: (Notice notice) -> Outcome
+  end
+
+  class LineAdapter
+    MAX_TEXT_LENGTH: Integer
+    MONTHLY_LIMIT: String
+
+    @client: untyped
+
+    def self.retry_key: (String key) -> String
+
+    def initialize: (untyped client) -> void
+    def deliver: (Notice notice) -> Outcome
+  end
+
+  class DiscordAdapter
+    MAX_TEXT_LENGTH: Integer
+    NONCE_LENGTH: Integer
+    SUPPRESS_EMBEDS: Integer
+    DIRECT: String
+    MARKUP: String
+
+    @client: untyped
+
+    def self.content: (Notice notice) -> String
+    def self.escape: (String text) -> String
+    def self.escape_word: (String word) -> String
+
+    def initialize: (untyped client) -> void
+    def deliver: (Notice notice) -> Outcome
+
+    private
+
+    def channel_for: (String address) -> String
+    def post: (String channel, String content, String nonce) -> Outcome
+  end
+
+  class Outbox
+    MAX_ATTEMPTS: Integer
+
+    @queue: untyped
+    @max_attempts: Integer
+
+    def initialize: (untyped queue, ?max_attempts: Integer) -> void
+    def deliver_later: (Event event, ?Integer? run_at_ms, ?correlation_id: String?) -> untyped
+  end
+
+  class DeliveryHandler
+    @db: untyped
+    @resolver: untyped
+    @adapters: untyped
+    @templates: untyped
+    @clock: untyped
+    @on_log: untyped
+
+    def self.install: (untyped db) -> nil
+
+    def initialize: (untyped db, untyped resolver, untyped adapters, untyped templates, ?clock: untyped) ?{ (String) -> untyped } -> void
+    def perform: (untyped job) -> nil
+    def delivered?: (String key) -> bool
+
+    private
+
+    def log: (String line) -> nil
+    def decode_event: (untyped job) -> Event
+    def require_adapter: (String key, String channel) -> untyped
+    def apply_outcome: (String key, Outcome outcome) -> nil
+    def apply_uncertain: (String key, Outcome outcome, String detail) -> nil
+    def record: (String key, String state, String provider_id, String last_outcome) -> nil
+  end
+
+  module Ops
+    USAGE: String
+
+    def self.run: (untyped queue, untyped db, Array[untyped] args) -> Array[String]
+    def self.run_read: (String command, untyped queue, untyped db, Array[untyped] args) -> Array[String]?
+    def self.run_write: (String command, untyped queue, untyped db, Array[untyped] args) -> Array[String]?
+    def self.arg_id: (Array[untyped] args) -> Integer
+    def self.arg_note: (Array[untyped] args) -> String
+    def self.arg_days: (Array[untyped] args) -> Integer
+    def self.run_counts: (untyped queue) -> Array[String]
+    def self.run_failed: (untyped queue, untyped db) -> Array[String]
+    def self.run_show: (untyped queue, untyped db, Integer id) -> Array[String]
+    def self.run_retry: (untyped queue, Integer id) -> Array[String]
+    def self.run_dismiss: (untyped queue, Integer id, String note) -> Array[String]
+    def self.run_prune: (untyped queue, untyped db, Integer days) -> Array[String]
+    def self.line: (untyped info, untyped db) -> String
+  end
 end
