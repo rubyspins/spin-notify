@@ -1,0 +1,24 @@
+line: accepted sent
+POST https://line.test/v2/bot/message/push 39ac2341-ff01-b682-fb1d-9b900b05086e {"to":"U1","messages":[{"type":"text","text":"Booked\n\nHello Ada"}]}
+POST https://line.test/v2/bot/message/push 39ac2341-ff01-b682-fb1d-9b900b05086e {"to":"U1","messages":[{"type":"text","text":"Booked\n\nHello Ada"}]}
+POST https://line.test/v2/bot/message/push ae448ac8-6c4e-8e4d-ec64-5729708ef418 {"to":"U1","messages":[{"type":"text","text":"Booked\n\nHello Ada"}]}
+line too long: permanent text_too_long
+line already taken: accepted sent
+line rate limit: transient http_429 status=429 retry_safe
+line monthly limit: permanent monthly_limit status=429
+line bad id: permanent http_400 status=400
+line bad token: permanent http_401 status=401
+line server error: uncertain http_500 status=500 retry_safe
+line not json: uncertain http_200 status=200 retry_safe
+line lost: uncertain no_answer retry_safe
+discord: accepted sent id=11
+direct: accepted sent id=12
+POST https://discord.test/channels/5/messages {"content":"**Booked**\nHello Ada","nonce":"934ec0fff4fa46c8c0f4a1380","enforce_nonce":true,"flags":4,"allowed_mentions":{"parse":[]}}
+POST https://discord.test/users/@me/channels {"recipient_id":"9"}
+POST https://discord.test/channels/77/messages {"content":"**Booked**\n\\*a\\* \\[b\\]\\(https://evil.test\\) https://ok.test/a_b","nonce":"934ec0fff4fa46c8c0f4a1380","enforce_nonce":true,"flags":4,"allowed_mentions":{"parse":[]}}
+discord too long: permanent text_too_long
+discord rate limit: transient too_many_requests status=429 retry_after=21 retry_safe
+discord closed to messages: permanent unreachable status=403
+discord unknown channel: permanent http_404 status=404
+discord server error: uncertain http_502 status=502 retry_safe
+discord lost: uncertain no_answer retry_safe

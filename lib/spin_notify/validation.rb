@@ -129,6 +129,9 @@ module SpinNotify
       count
     end
 
+    # As Telegram, LINE and Discord count: most emoji are 2. In UTF-8 those start with a byte from 0xF0.
+    def self.utf16_length(text) = text.length + count_bytes(text, 0xF0, 0xF7)
+
     # An address may be a number, such as a chat id.
     def self.string_or_empty(value) = nil.equal?(value) ? "" : String(value)
 
@@ -162,6 +165,8 @@ module SpinNotify
       else fallback
       end
     end
+
+    def self.whole_seconds(value) = Float(String(value)).ceil
 
     def self.hash?(value)
       case value

@@ -43,11 +43,13 @@ module SpinNotify
     def self.valid_tld?: (String tld) -> bool
     def self.ascii_letters?: (String value) -> bool
     def self.count_bytes: (String text, Integer first, Integer last) -> Integer
+    def self.utf16_length: (String text) -> Integer
     def self.string_or_empty: (untyped value) -> String
     def self.strings: (untyped list) -> Array[String]
     def self.parse_uint: (untyped value, Integer fallback) -> Integer
     def self.as_string: (untyped value) -> String?
     def self.as_uint: (untyped value, Integer fallback) -> Integer
+    def self.whole_seconds: (untyped value) -> Integer
     def self.hash?: (untyped value) -> bool
     def self.parse_uint_str: (String str, Integer fallback) -> Integer
   end
@@ -109,6 +111,7 @@ module SpinNotify
       ?retry_after: Integer,
       ?retry_safe: bool
     ) -> void
+    def self.for_status: (Integer status) -> Outcome
     def accepted?: () -> bool
     def to_s: () -> String
   end
@@ -231,6 +234,40 @@ module SpinNotify
     def initialize: (untyped mail, sender: String) -> void
     def message_for: (Notice notice) -> untyped
     def deliver: (Notice notice) -> Outcome
+  end
+
+  class LineAdapter
+    MAX_TEXT_LENGTH: Integer
+    MONTHLY_LIMIT: String
+
+    @client: untyped
+
+    def self.retry_key: (String key) -> String
+
+    def initialize: (untyped client) -> void
+    def deliver: (Notice notice) -> Outcome
+  end
+
+  class DiscordAdapter
+    MAX_TEXT_LENGTH: Integer
+    NONCE_LENGTH: Integer
+    SUPPRESS_EMBEDS: Integer
+    DIRECT: String
+    MARKUP: String
+
+    @client: untyped
+
+    def self.content: (Notice notice) -> String
+    def self.escape: (String text) -> String
+    def self.escape_word: (String word) -> String
+
+    def initialize: (untyped client) -> void
+    def deliver: (Notice notice) -> Outcome
+
+    private
+
+    def channel_for: (String address) -> String
+    def post: (String channel, String content, String nonce) -> Outcome
   end
 
   class Outbox

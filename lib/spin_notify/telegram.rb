@@ -39,12 +39,8 @@ module SpinNotify
       Outcome.new(e.sent ? "uncertain" : "transient", e.sent ? "timeout_after_send" : "not_sent")
     end
 
-    # As Telegram counts: without the markup, in UTF-16 units, so most emoji are 2. In UTF-8
-    # those characters start with a byte from 0xF0.
-    def self.length_of(notice)
-      text = "#{notice.subject}\n#{notice.lines.join("\n")}"
-      text.length + Validation.count_bytes(text, 0xF0, 0xF7)
-    end
+    # Telegram counts the text without the markup.
+    def self.length_of(notice) = Validation.utf16_length("#{notice.subject}\n#{notice.lines.join("\n")}")
 
     def self.classify(response)
       data = SpinNotify.parse_json_object(response.body)

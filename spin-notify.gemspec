@@ -4,8 +4,8 @@ Gem::Specification.new do |spec|
   spec.name = "spin-notify"
   spec.version = SpinNotify::VERSION
   spec.authors = ["Ruby Spins Maintainers"]
-  spec.summary = "Write a notification once and send it by email, Telegram or any channel you add, now or from a durable queue."
-  spec.description = "Notifications with adapters for any mail server, Resend, Telegram bots and your own channels, " \
+  spec.summary = "Write a notification once and send it by email, LINE, Discord, Telegram or any channel you add, now or from a durable queue."
+  spec.description = "Notifications with adapters for any mail server, Resend, LINE, Discord, Telegram and your own channels, " \
                      "and optional durable delivery with spin-jobs and spin-off, on CRuby and Spinel."
   spec.homepage = "https://github.com/rubyspins/spin-notify"
   spec.license = "MIT"

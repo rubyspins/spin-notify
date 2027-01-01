@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# bin/check_later: runs local HTTPS TLS, mail server, SQLite and PostgreSQL durable queued-delivery checks on CRuby
+# bin/check_later: runs local HTTPS TLS, mail server, LINE, Discord, SQLite and PostgreSQL durable queued-delivery checks on CRuby
 # and Spinel (unsigned and --rbs sig --strict-rbs -DSP_RBS_CHECK).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 JOBS_LIB=${JOBS_LIB:-$(bundle show spin-jobs)/lib}
 SPINOFF_LIB=${SPINOFF_LIB:-$(bundle show spin-off)/lib}
 MAIL_LIB=${MAIL_LIB:-$(bundle show spin-mail)/lib}
+LINE_LIB=${LINE_LIB:-$(bundle show spin-line)/lib}
+CORD_LIB=${CORD_LIB:-$(bundle show spin-cord)/lib}
 export LANG="${LANG:-en_US.UTF-8}"
 mkdir -p build
 data=$(mktemp -d)
@@ -88,6 +90,17 @@ check_mail() {
   echo "PASS mail (CRuby + native)"
 }
 
+# 5. LINE and Discord through spin-line and spin-cord
+check_chat() {
+  local chat_libs=(-I lib -I "$LINE_LIB" -I "$CORD_LIB")
+  ruby --enable-frozen-string-literal "${chat_libs[@]}" integration/chat.rb > "$data/chat-ruby.txt"
+  diff -u integration/chat.expected "$data/chat-ruby.txt"
+  spinel --strict-require "${chat_libs[@]}" integration/chat.rb -o build/chat > build/chat.log 2>&1 || { cat build/chat.log; exit 1; }
+  build/chat > "$data/chat-native.txt"
+  diff -u integration/chat.expected "$data/chat-native.txt"
+  echo "PASS chat (CRuby + native)"
+}
+
 # 4. The queue on a PostgreSQL server of its own
 check_postgres() {
   local dir=$data/pg pg_port
@@ -107,7 +120,7 @@ check_postgres() {
 }
 
 pids=()
-for check in check_tls check_queue check_queue_signed check_mail check_postgres; do
+for check in check_tls check_queue check_queue_signed check_mail check_chat check_postgres; do
   "$check" > "$data/$check.log" 2>&1 &
   pids+=($!)
 done

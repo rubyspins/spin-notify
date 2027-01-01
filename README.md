@@ -1,6 +1,6 @@
 # SpinNotify
 
-Write a notification once and send it by email, Telegram or any channel you add, now or from a durable queue.
+Write a notification once and send it by email, LINE, Discord, Telegram or any channel you add, now or from a durable queue.
 For CRuby and native [Spinel](https://github.com/rubyspins/spinel) programs.
 
 ```ruby
@@ -34,9 +34,11 @@ let templates choose the words. Raise `SpinNotify::Invalid` for an event you can
 | --- | --- | --- |
 | `spin_notify/mail` | `MailAdapter`: any mail server, with `spin-mail` | Possible when the connection is lost right before the server's answer |
 | `spin_notify/resend` | `ResendAdapter.new(key, SpinNotify::NetHTTPTransport.new, sender:)` | No, for 24 hours |
+| `spin_notify/line` | `LineAdapter.new(SpinLine::Client.new(token))`, with `spin-line`: a push message to a user, group or room id | No, for 24 hours |
+| `spin_notify/discord` | `DiscordAdapter.new(SpinCord::Client.new(token))`, with `spin-cord`: to a channel id, or `user:ID` for a direct message | No, for a few minutes |
 | `spin_notify/telegram` | `TelegramAdapter.new(token, SpinNotify::NetHTTPTransport.new)`: a bot, to a chat id | Possible if the worker dies right after sending |
 
-A channel is any name with an adapter, so LINE, Discord, SMS or web push need one method:
+A channel is any name with an adapter, so SMS, web push or your own chat need one method:
 
 ```ruby
 class ChatAdapter

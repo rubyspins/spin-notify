@@ -2,8 +2,8 @@
 
 # SpinNotify: render one event once and deliver it through the adapter of its channel.
 # This file knows no channel, network, credentials or queue. The adapters that come with
-# the gem are in spin_notify/mail.rb, resend.rb and telegram.rb; queued delivery is in
-# spin_notify/later.rb.
+# the gem are in spin_notify/mail.rb, resend.rb, line.rb, discord.rb and telegram.rb; queued
+# delivery is in spin_notify/later.rb.
 require_relative "spin_notify/version"
 require_relative "spin_notify/validation"
 require_relative "spin_notify/messages"

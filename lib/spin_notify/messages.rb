@@ -82,6 +82,14 @@ module SpinNotify
       @retry_safe = retry_safe
     end
 
+    # For an HTTP status that isn't a success, 0 for no answer, from a provider that refuses duplicates.
+    def self.for_status(status)
+      return new("transient", "http_#{status}", status:, retry_safe: true) if [408, 429].include?(status)
+      return new("permanent", "http_#{status}", status:) if status >= 400 && status < 500
+
+      new("uncertain", status.zero? ? "no_answer" : "http_#{status}", status:, retry_safe: true)
+    end
+
     def accepted? = @kind == "accepted"
 
     def to_s
